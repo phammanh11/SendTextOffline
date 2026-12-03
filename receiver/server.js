@@ -230,6 +230,11 @@ function createReceiverApp(options = {}) {
   }
 
   function touchAllActiveClients(now = Date.now()) {
+    if (activeClients.size === 0) {
+      activeClients.set(0, now);
+      syncActiveClientsCount();
+      return;
+    }
     for (const cid of activeClients.keys()) {
       activeClients.set(cid, now);
     }
@@ -240,12 +245,14 @@ function createReceiverApp(options = {}) {
     if (!feedRes) return null;
 
     if (feedRes.status === 'hello') {
+      activeClients.delete(0); // Replace fallback slot with real clientId
       activeClients.set(feedRes.clientId, Date.now());
       syncActiveClientsCount();
       return feedRes;
     }
 
     if (feedRes.status === 'bye') {
+      activeClients.delete(0);
       activeClients.delete(feedRes.clientId);
       syncActiveClientsCount();
       return feedRes;
