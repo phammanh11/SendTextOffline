@@ -1,0 +1,8 @@
+{
+  "name": "SendTextOffline BLE Sender",
+  "short_name": "SendText BLE",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#2563EB"
+}

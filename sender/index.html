@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0B1120">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>SendTextOffline — iPhone BLE Sender</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="mobile-shell">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m7 7 10 10-5 5V2l5 5L7 17"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">SendTextOffline</h1>
+          <p class="brand-sub">Gửi Text sang Laptop qua Bluetooth</p>
+        </div>
+      </div>
+      <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Đổi giao diện Sáng/Tối">
+        <svg id="iconSun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+        </svg>
+        <svg id="iconMoon" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+        </svg>
+      </button>
+    </header>
+
+    <!-- Safari / Unsupported Browser Notice -->
+    <section id="unsupportedBanner" class="notice-banner hidden" role="alert">
+      <div class="notice-title">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>
+        </svg>
+        <span>Trình duyệt này chưa hỗ trợ Web Bluetooth</span>
+      </div>
+      <p class="notice-text">
+        Trên iPhone, Safari mặc định khóa Bluetooth. Hãy tải miễn phí ứng dụng <strong>Bluefy – Web BLE Browser</strong> trên App Store rồi mở lại đúng đường link này trong Bluefy để kết nối tới Laptop.
+      </p>
+    </section>
+
+    <!-- Connection Card -->
+    <section class="card connection-card">
+      <div class="connection-row">
+        <div class="conn-info">
+          <span id="connDot" class="conn-dot dot-disconnected" aria-hidden="true"></span>
+          <div>
+            <div id="connTitle" class="conn-title">Chưa kết nối Laptop</div>
+            <div id="connSub" class="conn-sub">Bật Bluetooth trên cả 2 máy rồi bấm Kết nối</div>
+          </div>
+        </div>
+        <button id="connectBtn" class="btn btn-primary" type="button">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m7 7 10 10-5 5V2l5 5L7 17"/>
+          </svg>
+          <span id="connectBtnText">Kết nối</span>
+        </button>
+      </div>
+
+      <div class="conn-options">
+        <label class="checkbox-label">
+          <input type="checkbox" id="scanAllToggle">
+          <span>Quét tất cả thiết bị BLE (bật nếu không thấy tên Laptop)</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Composer Card -->
+    <section class="card composer-card">
+      <div class="composer-top">
+        <label for="textInput" class="composer-label">Nội dung văn bản (UTF-8)</label>
+        <div class="composer-tools">
+          <button id="pasteBtn" class="mini-btn" type="button">Dán</button>
+          <button id="clearBtn" class="mini-btn" type="button">Xóa</button>
+        </div>
+      </div>
+
+      <textarea
+        id="textInput"
+        class="text-input"
+        rows="7"
+        placeholder="Dán đoạn text, bài giải hoặc đoạn code vào đây..."
+        spellcheck="false"
+      ></textarea>
+
+      <div class="composer-stats">
+        <span id="statsText">0 ký tự • 0 B</span>
+        <span id="chunksText">0 gói BLE</span>
+      </div>
+
+      <!-- Progress Bar -->
+      <div id="sendProgressWrap" class="progress-wrap hidden" aria-live="polite">
+        <div class="progress-head">
+          <span id="sendProgressLabel">Đang truyền qua Bluetooth...</span>
+          <span id="sendProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="sendProgressFill" class="progress-fill" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <div class="composer-actions">
+        <button id="sendBtn" class="btn btn-send" type="button" disabled>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+          </svg>
+          <span>Gửi sang Laptop</span>
+        </button>
+        <button id="cancelSendBtn" class="btn btn-danger hidden" type="button">Hủy</button>
+      </div>
+    </section>
+
+    <!-- Recent Sent History -->
+    <section class="card history-card">
+      <div class="history-head">
+        <h2 class="section-title">Vừa gửi gần đây</h2>
+        <button id="clearHistoryBtn" class="mini-btn" type="button">Xóa lịch sử</button>
+      </div>
+      <div id="historyEmpty" class="history-empty">Chưa có tin nhắn nào được gửi từ thiết bị này.</div>
+      <ul id="historyList" class="history-list" role="list"></ul>
+    </section>
+  </div>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

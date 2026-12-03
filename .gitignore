@@ -1,0 +1,4 @@
+receiver/data/
+*.tmp
+.DS_Store
+Thumbs.db

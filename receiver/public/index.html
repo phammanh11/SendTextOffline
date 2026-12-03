@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SendTextOffline — Laptop BLE Receiver</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m7 7 10 10-5 5V2l5 5L7 17"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">SendTextOffline</h1>
+          <p class="brand-subtitle">Laptop BLE Receiver • 100% Offline</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="bleBadge" class="status-pill status-starting" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="bleBadgeText">Đang khởi động BLE...</span>
+        </div>
+
+        <label class="toggle-control" title="Tự động copy vào Clipboard khi nhận được text mới">
+          <input type="checkbox" id="autoCopyToggle" checked>
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">Auto-Copy</span>
+        </label>
+
+        <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Đổi giao diện Sáng/Tối" title="Đổi giao diện Sáng/Tối">
+          <svg id="themeIconSun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>
+          </svg>
+          <svg id="themeIconMoon" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Alert Banner (Bluetooth OFF / Error) -->
+    <section id="alertBanner" class="alert-banner hidden" role="alert">
+      <div class="alert-content">
+        <svg class="alert-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>
+        </svg>
+        <div>
+          <p id="alertTitle" class="alert-title">Bluetooth đang tắt</p>
+          <p id="alertMessage" class="alert-message">Hãy bật Bluetooth trong Windows Settings rồi bấm Thử lại.</p>
+        </div>
+      </div>
+      <button id="retryBleBtn" class="btn btn-secondary" type="button">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>
+        </svg>
+        <span>Thử lại BLE</span>
+      </button>
+    </section>
+
+    <!-- Live Transfer Progress Bar -->
+    <section id="progressBanner" class="progress-banner hidden" aria-live="polite">
+      <div class="progress-header">
+        <span class="progress-label">Đang nhận gói tin từ iPhone qua Bluetooth...</span>
+        <span id="progressMeta" class="progress-meta">0%</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill" style="width: 0%"></div>
+      </div>
+    </section>
+
+    <!-- Main 2-column Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Device Info + Latest Received Highlight -->
+      <div class="main-column">
+        <section class="card device-card">
+          <div class="card-header">
+            <div>
+              <h2 class="section-title">Thông tin kết nối Bluetooth</h2>
+              <p class="section-desc">Trên iPhone mở Web Sender bằng ứng dụng <strong>Bluefy</strong> và chọn đúng tên máy này.</p>
+            </div>
+            <button id="testSimulateBtn" class="btn btn-ghost" type="button" title="Thử nghiệm toàn bộ luồng ghép gói BLE + Auto-Copy">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="6 3 20 12 6 21 6 3"/>
+              </svg>
+              <span>Test nội bộ</span>
+            </button>
+          </div>
+          <div class="meta-grid">
+            <div class="meta-item">
+              <span class="meta-label">Tên thiết bị Bluetooth</span>
+              <strong id="deviceNameValue" class="meta-value">Đang tải...</strong>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">Service UUID</span>
+              <code id="serviceUuidValue" class="meta-code">6e400001-b5a3-f393-e0a9-e50e24dcca9e</code>
+            </div>
+            <div class="meta-item">
+              <span class="meta-label">Tổng tin đã nhận</span>
+              <strong id="historyCountValue" class="meta-value">0</strong>
+            </div>
+          </div>
+        </section>
+
+        <!-- Latest Message Focus Panel -->
+        <section class="card latest-card">
+          <div class="card-header">
+            <div class="latest-header-left">
+              <h2 class="section-title">Văn bản đang xem</h2>
+              <span id="latestMeta" class="meta-pill hidden"></span>
+            </div>
+            <div class="card-actions">
+              <button id="copyLatestBtn" class="btn btn-primary" type="button" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
+                </svg>
+                <span>Copy Clipboard</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="latestEmptyState" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" x2="8" y1="13" y2="13"/><line x1="16" x2="8" y1="17" y2="17"/>
+              </svg>
+            </div>
+            <h3 class="empty-title">Chưa có văn bản nào được gửi tới</h3>
+            <p class="empty-desc">
+              Bật Bluetooth trên laptop, mở trang Web Sender trên iPhone bằng <strong>Bluefy</strong>, kết nối tới máy tính và nhấn Gửi. Văn bản sẽ hiện ngay tại đây và tự động copy vào Clipboard.
+            </p>
+          </div>
+
+          <pre id="latestContent" class="content-viewer hidden" tabindex="0"></pre>
+        </section>
+      </div>
+
+      <!-- Right Column: History Sidebar -->
+      <aside class="card history-column" aria-label="Lịch sử văn bản đã nhận">
+        <div class="card-header">
+          <h2 class="section-title">Lịch sử đã nhận</h2>
+          <button id="clearAllBtn" class="btn btn-danger-ghost" type="button" disabled>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+            </svg>
+            <span>Xóa hết</span>
+          </button>
+        </div>
+
+        <div class="search-box">
+          <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+          </svg>
+          <input id="searchInput" type="search" placeholder="Tìm trong lịch sử..." autocomplete="off">
+        </div>
+
+        <div id="historyLoading" class="history-loading">Đang tải lịch sử...</div>
+        <div id="historyEmpty" class="history-empty hidden">Không có mục nào khớp.</div>
+        <ul id="historyList" class="history-list" role="list"></ul>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
