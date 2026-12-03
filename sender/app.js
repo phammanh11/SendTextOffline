@@ -20,6 +20,7 @@
   const HEARTBEAT_INTERVAL_MS = 4000;
   const HISTORY_STORAGE_KEY = 'sendtext_sender_history_v1';
   const AUTOCLEAR_STORAGE_KEY = 'sendtext_sender_autoclear_v1';
+  const NAME_FILTER_STORAGE_KEY = 'sendtext_sender_name_filter_v1';
 
   // IEEE 802.3 CRC32 table (matches shared/protocol.js byte-for-byte)
   const CRC32_TABLE = new Uint32Array(256);
@@ -131,7 +132,7 @@
     connSub: document.getElementById('connSub'),
     connectBtn: document.getElementById('connectBtn'),
     connectBtnText: document.getElementById('connectBtnText'),
-    scanAllToggle: document.getElementById('scanAllToggle'),
+    nameFilterInput: document.getElementById('nameFilterInput'),
     autoClearToggle: document.getElementById('autoClearToggle'),
     pasteBtn: document.getElementById('pasteBtn'),
     clearBtn: document.getElementById('clearBtn'),
@@ -444,9 +445,10 @@
     updateUiState();
 
     try {
-      const requestOpts = els.scanAllToggle.checked
-        ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
-        : { filters: [{ services: [SERVICE_UUID] }], optionalServices: [SERVICE_UUID] };
+      const namePrefix = (els.nameFilterInput.value || '').trim();
+      const requestOpts = namePrefix.length > 0
+        ? { filters: [{ namePrefix }], optionalServices: [SERVICE_UUID] }
+        : { acceptAllDevices: true, optionalServices: [SERVICE_UUID] };
 
       const device = await navigator.bluetooth.requestDevice(requestOpts);
       device.removeEventListener('gattserverdisconnected', handleDisconnected);
@@ -476,6 +478,10 @@
       state.ackEnabled = ackEnabled;
       state.clientId = (Math.floor(Math.random() * 0xfffe) + 1) & 0xffff;
       state.chunkTierIndex = 0; // Start at fastest MTU tier on fresh connection
+      if (device.name && !els.nameFilterInput.value.trim()) {
+        els.nameFilterInput.value = device.name;
+        try { localStorage.setItem(NAME_FILTER_STORAGE_KEY, device.name); } catch {}
+      }
       await sendPresence(PACKET_HELLO);
       startHeartbeat();
       updateStats();
@@ -637,6 +643,12 @@
     }
   });
 
+  els.nameFilterInput.addEventListener('input', () => {
+    try {
+      localStorage.setItem(NAME_FILTER_STORAGE_KEY, els.nameFilterInput.value.trim());
+    } catch {}
+  });
+
   els.autoClearToggle.addEventListener('change', () => {
     try {
       localStorage.setItem(AUTOCLEAR_STORAGE_KEY, els.autoClearToggle.checked ? '1' : '0');
@@ -684,6 +696,7 @@
   const savedTheme = localStorage.getItem('sendtext_sender_theme') || 'dark';
   applyTheme(savedTheme);
   els.autoClearToggle.checked = localStorage.getItem(AUTOCLEAR_STORAGE_KEY) === '1';
+  els.nameFilterInput.value = localStorage.getItem(NAME_FILTER_STORAGE_KEY) || '';
   loadHistory();
   updateStats();
 })();

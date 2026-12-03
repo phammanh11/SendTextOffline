@@ -191,7 +191,37 @@ html, body {
   border-top: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.filter-row {
+  display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.filter-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.filter-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-muted);
+  color: var(--color-text);
+  font-family: inherit;
+  font-size: 16px;
+}
+
+.filter-input:focus {
+  outline: 2px solid var(--color-primary);
+  border-color: var(--color-primary);
 }
 
 .checkbox-label {
