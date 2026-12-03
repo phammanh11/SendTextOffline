@@ -722,13 +722,31 @@ function createReceiverApp(options = {}) {
   };
 }
 
+function openBrowserUrl(url) {
+  if (process.platform !== 'win32') return;
+  try {
+    const child = spawn('cmd.exe', ['/c', 'start', '', url], {
+      detached: true,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    child.unref();
+  } catch {
+    // ignore
+  }
+}
+
 if (require.main === module) {
+  const shouldOpenBrowser = process.argv.includes('--open');
+  const uiUrl = `http://${HOST}:${PORT}`;
   const app = createReceiverApp({ enableBle: true });
   app.server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`[LOI] Cong ${PORT} dang duoc su dung (co the app Receiver dang mo san).`);
-      console.error(`Hay mo trinh duyet tai http://${HOST}:${PORT} hoac dong cua so cu truoc.`);
-      process.exit(1);
+      console.log(`[INFO] SendTextOffline dang chay san tai ${uiUrl}`);
+      if (shouldOpenBrowser) {
+        openBrowserUrl(uiUrl);
+      }
+      process.exit(0);
     }
     console.error('[LOI] Khong the khoi dong server:', err.message);
     process.exit(1);
@@ -736,11 +754,14 @@ if (require.main === module) {
   app.server.listen(PORT, HOST, () => {
     console.log('====================================================');
     console.log('  SendTextOffline v2 - Native WinRT BLE Receiver');
-    console.log(`  Local UI : http://${HOST}:${PORT}`);
+    console.log(`  Local UI : ${uiUrl}`);
     console.log(`  BLE UUID : ${BLE_UUIDS.SERVICE}`);
     console.log('  Status   : 100% Offline (No Wi-Fi/LAN required)');
     console.log('====================================================');
     app.startBleWorker();
+    if (shouldOpenBrowser) {
+      openBrowserUrl(uiUrl);
+    }
   });
 
   process.on('SIGINT', () => {
