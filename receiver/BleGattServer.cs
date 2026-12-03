@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -25,6 +26,8 @@ namespace SendTextOffline
         private static GattLocalCharacteristic _rxChar;
         private static GattLocalCharacteristic _txChar;
         private static Radio _radio;
+        private static readonly HashSet<GattSession> TrackedSessions = new HashSet<GattSession>();
+        private static int _lastReportedClients = -1;
         private static string _deviceName = "SendText-PC";
         private static volatile bool _shuttingDown = false;
         private static readonly ManualResetEventSlim ExitEvent = new ManualResetEventSlim(false);
@@ -124,10 +127,88 @@ namespace SendTextOffline
             EmitRawJson(json);
         }
 
+        private static void ClearTrackedSessions()
+        {
+            foreach (var session in TrackedSessions)
+            {
+                try { session.SessionStatusChanged -= OnSessionStatusChanged; } catch { }
+            }
+            TrackedSessions.Clear();
+            _lastReportedClients = 0;
+        }
+
+        private static int CountActiveClientsLocked()
+        {
+            if (_txChar == null || _txChar.SubscribedClients == null) return 0;
+            int active = 0;
+            foreach (var client in _txChar.SubscribedClients)
+            {
+                try
+                {
+                    if (client.Session != null && client.Session.SessionStatus == GattSessionStatus.Active)
+                    {
+                        active++;
+                    }
+                }
+                catch { }
+            }
+            return active;
+        }
+
+        private static void SyncSubscribedSessions()
+        {
+            int activeCount = 0;
+            lock (ServiceLock)
+            {
+                if (_txChar != null && _txChar.SubscribedClients != null)
+                {
+                    var currentSet = new HashSet<GattSession>();
+                    foreach (var client in _txChar.SubscribedClients)
+                    {
+                        if (client.Session == null) continue;
+                        currentSet.Add(client.Session);
+                        if (!TrackedSessions.Contains(client.Session))
+                        {
+                            client.Session.SessionStatusChanged += OnSessionStatusChanged;
+                            TrackedSessions.Add(client.Session);
+                        }
+                    }
+
+                    // Detach listeners from sessions no longer in SubscribedClients
+                    var toRemove = new List<GattSession>();
+                    foreach (var oldSession in TrackedSessions)
+                    {
+                        if (!currentSet.Contains(oldSession))
+                        {
+                            try { oldSession.SessionStatusChanged -= OnSessionStatusChanged; } catch { }
+                            toRemove.Add(oldSession);
+                        }
+                    }
+                    foreach (var rem in toRemove)
+                    {
+                        TrackedSessions.Remove(rem);
+                    }
+                }
+                else
+                {
+                    ClearTrackedSessions();
+                }
+
+                activeCount = CountActiveClientsLocked();
+            }
+
+            if (activeCount != _lastReportedClients)
+            {
+                _lastReportedClients = activeCount;
+                EmitClients(activeCount);
+            }
+        }
+
         private static void StopCurrentProvider()
         {
             lock (ServiceLock)
             {
+                ClearTrackedSessions();
                 if (_rxChar != null)
                 {
                     try { _rxChar.WriteRequested -= OnWriteRequested; } catch { }
@@ -297,8 +378,19 @@ namespace SendTextOffline
         {
             try
             {
-                int count = sender.SubscribedClients != null ? sender.SubscribedClients.Count : 0;
-                EmitClients(count);
+                SyncSubscribedSessions();
+            }
+            catch
+            {
+                // Ignore
+            }
+        }
+
+        private static void OnSessionStatusChanged(GattSession sender, GattSessionStatusChangedEventArgs args)
+        {
+            try
+            {
+                SyncSubscribedSessions();
             }
             catch
             {
@@ -315,15 +407,20 @@ namespace SendTextOffline
                 int clients = 0;
                 lock (ServiceLock)
                 {
-                    if (_txChar != null && _txChar.SubscribedClients != null)
-                    {
-                        clients = _txChar.SubscribedClients.Count;
-                    }
+                    clients = CountActiveClientsLocked();
                 }
+                _lastReportedClients = clients;
                 EmitStatus("ADVERTISING", "Đang phát Bluetooth BLE (" + _deviceName + "). Sẵn sàng nhận text từ iPhone.", clients);
             }
-            else if (status == GattServiceProviderAdvertisementStatus.Aborted || status == GattServiceProviderAdvertisementStatus.Stopped)
+            else if (status == GattServiceProviderAdvertisementStatus.Aborted ||
+                     (status == GattServiceProviderAdvertisementStatus.Stopped && args.Error != BluetoothError.Success))
             {
+                // Only treat as BLUETOOTH_OFF when actually aborted or failed with an error;
+                // Windows normally fires Stopped(Success) when a device connects or during normal transitions.
+                if (_radio != null && _radio.State == RadioState.On && args.Error == BluetoothError.Success)
+                {
+                    return;
+                }
                 EmitStatus("BLUETOOTH_OFF", "Quảng bá Bluetooth BLE đã dừng (" + args.Error + "). Hãy kiểm tra Bluetooth trên Windows.", 0);
             }
         }
@@ -373,6 +470,23 @@ namespace SendTextOffline
             {
                 EmitError("Không gửi được phản hồi ACK qua BLE: " + ex.Message);
             }
+        }
+
+        private static void StartSessionPollLoop()
+        {
+            Task.Run(async () =>
+            {
+                while (!_shuttingDown)
+                {
+                    await Task.Delay(2000);
+                    if (_shuttingDown) break;
+                    try
+                    {
+                        SyncSubscribedSessions();
+                    }
+                    catch { }
+                }
+            });
         }
 
         private static void StartStdinCommandLoop()
@@ -459,6 +573,7 @@ namespace SendTextOffline
                 }
 
                 StartStdinCommandLoop();
+                StartSessionPollLoop();
 
                 if (_radio != null && _radio.State != RadioState.On)
                 {

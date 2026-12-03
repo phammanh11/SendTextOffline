@@ -366,6 +366,12 @@
     if (isConnected()) {
       state.manualDisconnect = true;
       clearPendingAck();
+      if (state.txChar) {
+        try {
+          state.txChar.removeEventListener('characteristicvaluechanged', handleTxNotification);
+          await state.txChar.stopNotifications();
+        } catch {}
+      }
       try {
         state.device.gatt.disconnect();
       } catch {}
