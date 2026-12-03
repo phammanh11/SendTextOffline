@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const {
   BLE_UUIDS,
   MAX_MESSAGE_BYTES,
@@ -17,9 +17,11 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT || 4789);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = path.join(__dirname, 'data');
+const BIN_DIR = path.join(__dirname, 'bin');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
-const BLE_SCRIPT_PATH = path.join(__dirname, 'ble-gatt-server.ps1');
+const BLE_SOURCE_PATH = path.join(__dirname, 'BleGattServer.cs');
+const BLE_EXE_PATH = path.join(BIN_DIR, 'BleGattServer.exe');
 const MAX_HISTORY_ITEMS = 100;
 
 const MIME_TYPES = {
@@ -31,9 +33,9 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
-function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function ensureDir(dirPath) {
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true });
   }
 }
 
@@ -48,10 +50,99 @@ function loadJsonSafe(filePath, fallback) {
 }
 
 function saveJsonSafe(filePath, data) {
-  ensureDataDir();
-  const tmpPath = `${filePath}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  ensureDir(path.dirname(filePath));
+  const uniqueSuffix = `${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  const tmpPath = `${filePath}.${uniqueSuffix}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+function findDotNetFrameworkDir() {
+  const windir = process.env.WINDIR || 'C:\\Windows';
+  const candidates = [
+    path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319'),
+    path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319'),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(path.join(dir, 'csc.exe'))) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+function ensureBleExecutable() {
+  if (process.platform !== 'win32') {
+    return { ok: false, error: 'BLE WinRT GATT Server chi ho tro Windows 10/11.' };
+  }
+
+  ensureDir(BIN_DIR);
+
+  let needsCompile = true;
+  if (fs.existsSync(BLE_EXE_PATH) && fs.existsSync(BLE_SOURCE_PATH)) {
+    const exeStat = fs.statSync(BLE_EXE_PATH);
+    const srcStat = fs.statSync(BLE_SOURCE_PATH);
+    if (exeStat.mtimeMs >= srcStat.mtimeMs && exeStat.size > 0) {
+      needsCompile = false;
+    }
+  }
+
+  if (!needsCompile) {
+    return { ok: true, exePath: BLE_EXE_PATH, compiledNow: false };
+  }
+
+  const netDir = findDotNetFrameworkDir();
+  if (!netDir) {
+    return { ok: false, error: 'Khong tim thay trinh bien dich .NET Framework (csc.exe) tren Windows.' };
+  }
+
+  const windir = process.env.WINDIR || 'C:\\Windows';
+  const winMetaDir = path.join(windir, 'System32', 'WinMetadata');
+  const cscPath = path.join(netDir, 'csc.exe');
+
+  const refs = [
+    path.join(netDir, 'System.Runtime.dll'),
+    path.join(netDir, 'System.Runtime.InteropServices.WindowsRuntime.dll'),
+    path.join(winMetaDir, 'Windows.Foundation.winmd'),
+    path.join(winMetaDir, 'Windows.Devices.winmd'),
+    path.join(winMetaDir, 'Windows.Storage.winmd'),
+  ];
+
+  for (const ref of refs) {
+    if (!fs.existsSync(ref)) {
+      return { ok: false, error: `Thieu thanh phan Windows WinRT: ${ref}` };
+    }
+  }
+
+  const args = [
+    '/nologo',
+    '/optimize+',
+    '/target:exe',
+    `/out:${BLE_EXE_PATH}`,
+    ...refs.map((r) => `/r:${r}`),
+    BLE_SOURCE_PATH,
+  ];
+
+  const result = spawnSync(cscPath, args, {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+  if (result.status !== 0) {
+    const detail = (result.stdout || result.stderr || 'Unknown compiler error').trim();
+    return { ok: false, error: `Loi bien dich BleGattServer.cs: ${detail}` };
+  }
+
+  return { ok: true, exePath: BLE_EXE_PATH, compiledNow: true };
 }
 
 function copyTextToWindowsClipboard(text) {
@@ -95,16 +186,20 @@ function createReceiverApp(options = {}) {
   let history = loadJsonSafe(historyPath, []);
   if (!Array.isArray(history)) history = [];
 
-  let settings = loadJsonSafe(settingsPath, { autoCopy: true });
-  if (typeof settings.autoCopy !== 'boolean') settings.autoCopy = true;
+  const loadedSettings = loadJsonSafe(settingsPath, { autoCopy: true, soundEnabled: true });
+  const settings = {
+    autoCopy: typeof loadedSettings.autoCopy === 'boolean' ? loadedSettings.autoCopy : true,
+    soundEnabled: typeof loadedSettings.soundEnabled === 'boolean' ? loadedSettings.soundEnabled : true,
+  };
 
   let bleState = {
     status: enableBle ? 'STARTING' : 'DISABLED',
     deviceName: os.hostname() || 'SendText-PC',
     serviceUuid: BLE_UUIDS.SERVICE,
+    connectedClients: 0,
     message: enableBle
-      ? 'Dang khoi dong Bluetooth BLE Server...'
-      : 'Che do kiem thu (BLE disabled)',
+      ? 'Đang khởi động Native WinRT BLE Server...'
+      : 'Chế độ kiểm thử (BLE disabled)',
     updatedAt: new Date().toISOString(),
   };
 
@@ -123,6 +218,21 @@ function createReceiverApp(options = {}) {
     }
   }
 
+  function getStatusPayload() {
+    return {
+      bleStatus: bleState.status,
+      bleMessage: bleState.message,
+      deviceName: bleState.deviceName,
+      serviceUuid: bleState.serviceUuid,
+      connectedClients: bleState.connectedClients,
+      autoCopy: settings.autoCopy,
+      soundEnabled: settings.soundEnabled,
+      historyCount: history.length,
+      serverPort: PORT,
+      updatedAt: bleState.updatedAt,
+    };
+  }
+
   function updateBleState(partial) {
     bleState = {
       ...bleState,
@@ -132,17 +242,16 @@ function createReceiverApp(options = {}) {
     broadcastSse('status', getStatusPayload());
   }
 
-  function getStatusPayload() {
-    return {
-      bleStatus: bleState.status,
-      bleMessage: bleState.message,
-      deviceName: bleState.deviceName,
-      serviceUuid: bleState.serviceUuid,
-      autoCopy: settings.autoCopy,
-      historyCount: history.length,
-      serverPort: PORT,
-      updatedAt: bleState.updatedAt,
-    };
+  function sendBleCommand(commandLine) {
+    if (bleProcess && bleProcess.stdin && !bleProcess.stdin.destroyed) {
+      try {
+        bleProcess.stdin.write(`${commandLine}\n`, 'utf8');
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   }
 
   async function recordCompletedMessage(result, source = 'ble') {
@@ -202,12 +311,23 @@ function createReceiverApp(options = {}) {
       bleRetryTimer = null;
     }
     if (bleProcess) {
+      const proc = bleProcess;
+      bleProcess = null;
       try {
-        bleProcess.kill();
+        if (proc.stdin && !proc.stdin.destroyed) {
+          proc.stdin.write('QUIT\n');
+          proc.stdin.end();
+        }
       } catch {
         // ignore
       }
-      bleProcess = null;
+      setTimeout(() => {
+        try {
+          if (!proc.killed) proc.kill();
+        } catch {
+          // ignore
+        }
+      }, 250);
     }
   }
 
@@ -217,17 +337,24 @@ function createReceiverApp(options = {}) {
 
     updateBleState({
       status: 'STARTING',
-      message: 'Dang khoi tao dich vu Bluetooth BLE...',
+      connectedClients: 0,
+      message: 'Đang chuẩn bị Native WinRT BLE Server...',
     });
 
-    const child = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', BLE_SCRIPT_PATH],
-      {
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
+    const buildRes = ensureBleExecutable();
+    if (!buildRes.ok) {
+      updateBleState({
+        status: 'ERROR',
+        connectedClients: 0,
+        message: buildRes.error,
+      });
+      return;
+    }
+
+    const child = spawn(buildRes.exePath, [], {
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
 
     bleProcess = child;
     let stdoutBuffer = '';
@@ -246,11 +373,21 @@ function createReceiverApp(options = {}) {
             updateBleState({
               status: msg.status || 'ERROR',
               deviceName: msg.deviceName || bleState.deviceName,
+              connectedClients: typeof msg.connectedClients === 'number'
+                ? msg.connectedClients
+                : bleState.connectedClients,
               message: msg.message || '',
+            });
+          } else if (msg.type === 'clients' && typeof msg.count === 'number') {
+            updateBleState({
+              connectedClients: msg.count,
             });
           } else if (msg.type === 'packet' && typeof msg.data === 'string') {
             const rawBuf = Buffer.from(msg.data, 'base64');
-            assembler.feedPacket(rawBuf);
+            const feedRes = assembler.feedPacket(rawBuf);
+            if (feedRes && feedRes.ack) {
+              sendBleCommand(`NOTIFY:${feedRes.ack.toString('base64')}`);
+            }
           } else if (msg.type === 'error') {
             broadcastSse('transfer_error', {
               code: 'BLE_PACKET_ERROR',
@@ -258,7 +395,7 @@ function createReceiverApp(options = {}) {
             });
           }
         } catch {
-          // Ignore non-JSON diagnostic lines
+          // Ignore non-JSON diagnostic output
         }
       }
     });
@@ -266,22 +403,18 @@ function createReceiverApp(options = {}) {
     child.stderr.on('data', (chunk) => {
       const text = chunk.toString('utf8').trim();
       if (text) {
-        console.error('[BLE Worker stderr]', text);
+        console.error('[BLE Engine stderr]', text);
       }
     });
 
     child.on('close', () => {
       if (bleProcess !== child) return;
       bleProcess = null;
-      if (bleState.status === 'BLUETOOTH_OFF') {
-        // Auto-retry every 4 seconds so turning on Windows Bluetooth works seamlessly
-        bleRetryTimer = setTimeout(() => {
-          startBleWorker();
-        }, 4000);
-      } else if (bleState.status === 'ADVERTISING' || bleState.status === 'STARTING') {
+      if (bleState.status === 'ADVERTISING' || bleState.status === 'STARTING') {
         updateBleState({
           status: 'STOPPED',
-          message: 'Dich vu BLE da dung. Nhan Thu lai de khoi dong lai.',
+          connectedClients: 0,
+          message: 'Dịch vụ BLE đã dừng. Nhấn Thử lại để khởi động lại.',
         });
       }
     });
@@ -385,13 +518,31 @@ function createReceiverApp(options = {}) {
 
       if (method === 'POST' && pathname === '/api/settings') {
         const body = await readJsonBody(req, 4096);
-        if (typeof body.autoCopy !== 'boolean') {
-          return sendJson(res, 400, { error: 'autoCopy must be a boolean' });
+        let changed = false;
+        if (body.autoCopy !== undefined) {
+          if (typeof body.autoCopy !== 'boolean') {
+            return sendJson(res, 400, { error: 'autoCopy must be a boolean' });
+          }
+          settings.autoCopy = body.autoCopy;
+          changed = true;
         }
-        settings.autoCopy = body.autoCopy;
+        if (body.soundEnabled !== undefined) {
+          if (typeof body.soundEnabled !== 'boolean') {
+            return sendJson(res, 400, { error: 'soundEnabled must be a boolean' });
+          }
+          settings.soundEnabled = body.soundEnabled;
+          changed = true;
+        }
+        if (!changed) {
+          return sendJson(res, 400, { error: 'No valid setting provided' });
+        }
         saveJsonSafe(settingsPath, settings);
         broadcastSse('status', getStatusPayload());
-        return sendJson(res, 200, { ok: true, autoCopy: settings.autoCopy });
+        return sendJson(res, 200, {
+          ok: true,
+          autoCopy: settings.autoCopy,
+          soundEnabled: settings.soundEnabled,
+        });
       }
 
       if (method === 'POST' && pathname === '/api/copy') {
@@ -422,7 +573,9 @@ function createReceiverApp(options = {}) {
 
       if (method === 'POST' && pathname === '/api/ble/restart') {
         if (enableBle) {
-          startBleWorker();
+          if (!sendBleCommand('RESTART')) {
+            startBleWorker();
+          }
         }
         return sendJson(res, 200, { ok: true, status: getStatusPayload() });
       }
@@ -458,7 +611,12 @@ function createReceiverApp(options = {}) {
       }
 
       if (method === 'DELETE' && pathname.startsWith('/api/history/')) {
-        const id = decodeURIComponent(pathname.slice('/api/history/'.length));
+        let id;
+        try {
+          id = decodeURIComponent(pathname.slice('/api/history/'.length));
+        } catch {
+          return sendJson(res, 400, { error: 'Malformed history id encoding' });
+        }
         const before = history.length;
         history = history.filter((item) => item.id !== id);
         if (history.length === before) {
@@ -511,7 +669,7 @@ if (require.main === module) {
   });
   app.server.listen(PORT, HOST, () => {
     console.log('====================================================');
-    console.log('  SendTextOffline - Windows BLE Text Receiver');
+    console.log('  SendTextOffline v2 - Native WinRT BLE Receiver');
     console.log(`  Local UI : http://${HOST}:${PORT}`);
     console.log(`  BLE UUID : ${BLE_UUIDS.SERVICE}`);
     console.log('  Status   : 100% Offline (No Wi-Fi/LAN required)');
@@ -531,5 +689,6 @@ if (require.main === module) {
 
 module.exports = {
   createReceiverApp,
+  ensureBleExecutable,
   copyTextToWindowsClipboard,
 };

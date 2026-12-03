@@ -5,15 +5,15 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const http = require('http');
+const { spawn } = require('child_process');
 const {
   BLE_UUIDS,
   PACKET_TYPE,
   MAX_MESSAGE_BYTES,
-  computeCrc32,
   encodeTextToFrames,
   BleFrameAssembler,
 } = require('../shared/protocol');
-const { createReceiverApp } = require('../receiver/server');
+const { createReceiverApp, ensureBleExecutable } = require('../receiver/server');
 
 function httpRequest(port, method, reqPath, body = null, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
@@ -64,10 +64,10 @@ async function runTests() {
     }
   }
 
-  console.log('\n=== QA-INTEGRATION & QA-DESTRUCTIVE TEST SUITE ===\n');
+  console.log('\n=== QA-INTEGRATION & QA-DESTRUCTIVE TEST SUITE (v2) ===\n');
 
-  // 1. UTF-8 Vietnamese + Code + Emoji roundtrip
-  await test('Protocol: UTF-8 Vietnamese + Code + Emoji roundtrip', () => {
+  // 1. UTF-8 Vietnamese + Code + Emoji roundtrip + ACK_OK verification
+  await test('Protocol: UTF-8 Vietnamese + Code + Emoji roundtrip & ACK_OK', () => {
     const sample = 'Bài giải Toán học:\n- Bước 1: Tính đạo hàm f\'(x) = 2x + 3\n- Code: const a = "<script>alert(1)</script>";\n- Emoji: 🚀✅🔥';
     const encoded = encodeTextToFrames(sample, 1001);
     const assembler = new BleFrameAssembler();
@@ -76,11 +76,28 @@ async function runTests() {
       finalRes = assembler.feedPacket(f);
     }
     assert.strictEqual(finalRes.status, 'complete');
+    assert.strictEqual(finalRes.ack.readUInt8(0), PACKET_TYPE.ACK_OK);
+    assert.strictEqual(finalRes.ack.readUInt16BE(1), 1001);
     assert.strictEqual(finalRes.result.text, sample);
     assert.strictEqual(finalRes.result.crc32, encoded.crc32.toString(16).padStart(8, '0'));
   });
 
-  // 2. Large payload (~50KB -> 300+ chunks)
+  // 2. Adaptive MTU chunk sizes (160B, 80B, 20B)
+  await test('Protocol: Adaptive MTU chunk tiers (160B, 80B, 20B) all decode identically', () => {
+    const sample = 'Kiểm thử chia gói BLE đa kích thước MTU với tiếng Việt có dấu 100% chuẩn xác! '.repeat(12);
+    for (const chunkSize of [160, 80, 20]) {
+      const encoded = encodeTextToFrames(sample, 1100 + chunkSize, chunkSize);
+      const assembler = new BleFrameAssembler();
+      let last = null;
+      for (const f of encoded.frames) {
+        last = assembler.feedPacket(f);
+      }
+      assert.strictEqual(last.status, 'complete');
+      assert.strictEqual(last.result.text, sample);
+    }
+  });
+
+  // 3. Large payload (~50KB -> 300+ chunks)
   await test('Protocol: Large 50KB Vietnamese text (300+ chunks)', () => {
     const unit = 'Đoạn văn bản tiếng Việt dài có dấu và xuống dòng để kiểm thử phân mảnh BLE.\n';
     const bigText = unit.repeat(600);
@@ -95,7 +112,7 @@ async function runTests() {
     assert.strictEqual(last.result.text, bigText);
   });
 
-  // 3. Out-of-order chunk delivery
+  // 4. Out-of-order chunk delivery
   await test('Protocol: Out-of-order DATA chunks reassembled accurately', () => {
     const sample = 'A'.repeat(500) + 'Tiếng Việt ở cuối cùng!';
     const encoded = encodeTextToFrames(sample, 3003);
@@ -113,10 +130,9 @@ async function runTests() {
     assert.strictEqual(last.result.text, sample);
   });
 
-  // 4. Destructive: Corrupted bit triggers NACK_CRC_ERROR
+  // 5. Destructive: Corrupted bit triggers NACK_CRC_ERROR
   await test('RedTeam: Corrupted payload bit rejected by CRC32', () => {
     const encoded = encodeTextToFrames('Dữ liệu quan trọng không được sai lệch', 4004);
-    // Flip a bit in first DATA packet payload
     encoded.frames[1][5] ^= 0x01;
     const assembler = new BleFrameAssembler();
     let last = null;
@@ -127,18 +143,18 @@ async function runTests() {
     assert.strictEqual(last.ack.readUInt8(0), PACKET_TYPE.NACK_CRC_ERROR);
   });
 
-  // 5. Destructive: Missing chunk triggers NACK_MISSING_CHUNK
+  // 6. Destructive: Missing chunk triggers NACK_MISSING_CHUNK
   await test('RedTeam: Missing middle chunk rejected cleanly', () => {
     const encoded = encodeTextToFrames('X'.repeat(600), 5005);
     const assembler = new BleFrameAssembler();
-    assembler.feedPacket(encoded.frames[0]); // START
-    assembler.feedPacket(encoded.frames[1]); // chunk 0 only
-    const last = assembler.feedPacket(encoded.frames[encoded.frames.length - 1]); // END
+    assembler.feedPacket(encoded.frames[0]);
+    assembler.feedPacket(encoded.frames[1]);
+    const last = assembler.feedPacket(encoded.frames[encoded.frames.length - 1]);
     assert.strictEqual(last.status, 'error');
     assert.strictEqual(last.ack.readUInt8(0), PACKET_TYPE.NACK_MISSING_CHUNK);
   });
 
-  // 6. Destructive: Malformed / Oversized packets
+  // 7. Destructive: Malformed / Oversized packets
   await test('RedTeam: Garbage & oversized packets rejected without crash', () => {
     const assembler = new BleFrameAssembler();
     const r1 = assembler.feedPacket(Buffer.from([0x01]));
@@ -149,7 +165,7 @@ async function runTests() {
     assert.throws(() => encodeTextToFrames('a'.repeat(MAX_MESSAGE_BYTES + 10)), /maximum size/i);
   });
 
-  // 7. Destructive: Session timeout cleanup (Anti memory-leak)
+  // 8. Destructive: Session timeout cleanup (Anti memory-leak)
   await test('RedTeam: Incomplete session expires and frees memory', () => {
     let timedOut = false;
     const assembler = new BleFrameAssembler({
@@ -166,20 +182,76 @@ async function runTests() {
     assert.strictEqual(timedOut, true);
   });
 
-  // 8. Cross-contract parity check between sender/app.js and shared/protocol.js
-  await test('Cross-Check: Sender UUIDs & framing constants match Receiver 100%', () => {
+  // 9. Cross-contract parity check across Sender, C# BLE Engine, and Protocol
+  await test('Cross-Check: All 3 BLE UUIDs match & zero innerHTML XSS guards', () => {
     const senderJs = fs.readFileSync(path.join(__dirname, '..', 'sender', 'app.js'), 'utf8');
-    const receiverPs1 = fs.readFileSync(path.join(__dirname, '..', 'receiver', 'ble-gatt-server.ps1'), 'utf8');
-    assert(senderJs.includes(BLE_UUIDS.SERVICE), 'Sender missing SERVICE_UUID');
-    assert(senderJs.includes(BLE_UUIDS.RX_WRITE), 'Sender missing RX_CHAR_UUID');
-    assert(receiverPs1.includes(BLE_UUIDS.SERVICE), 'PS1 missing SERVICE_UUID');
-    assert(receiverPs1.includes(BLE_UUIDS.RX_WRITE), 'PS1 missing RX_CHAR_UUID');
-    assert(!senderJs.includes('innerHTML'), 'Sender must not use innerHTML (XSS guard)');
+    const bleCs = fs.readFileSync(path.join(__dirname, '..', 'receiver', 'BleGattServer.cs'), 'utf8');
     const receiverJs = fs.readFileSync(path.join(__dirname, '..', 'receiver', 'public', 'app.js'), 'utf8');
-    assert(!receiverJs.includes('innerHTML'), 'Receiver UI must not use innerHTML (XSS guard)');
+
+    for (const uuid of [BLE_UUIDS.SERVICE, BLE_UUIDS.RX_WRITE, BLE_UUIDS.TX_NOTIFY]) {
+      assert(senderJs.includes(uuid), `Sender missing UUID ${uuid}`);
+      assert(bleCs.includes(uuid), `BleGattServer.cs missing UUID ${uuid}`);
+    }
+    assert(!senderJs.includes('innerHTML'), 'Sender must not use innerHTML');
+    assert(!receiverJs.includes('innerHTML'), 'Receiver UI must not use innerHTML');
   });
 
-  // 9. End-to-End HTTP API & Security Tests
+  // 10. Native C# WinRT BLE Engine compile & live boot + graceful QUIT
+  await test('Native WinRT BLE Engine: compiles with csc.exe, emits NDJSON status, quits cleanly', async () => {
+    const build = ensureBleExecutable();
+    assert.strictEqual(build.ok, true, build.error || 'Compilation failed');
+    assert(fs.existsSync(build.exePath), 'BleGattServer.exe missing');
+
+    const firstStatus = await new Promise((resolve, reject) => {
+      const child = spawn(build.exePath, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let buf = '';
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try { child.kill(); } catch {}
+          reject(new Error('Timed out waiting for BLE engine status'));
+        }
+      }, 5000);
+
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const parsed = JSON.parse(line.trim());
+            if (parsed.type === 'status' && !settled) {
+              settled = true;
+              clearTimeout(timer);
+              child.stdin.write('QUIT\n');
+              child.stdin.end();
+              child.on('close', (code) => {
+                resolve({ parsed, exitCode: code });
+              });
+            }
+          } catch {}
+        }
+      });
+
+      child.on('error', (err) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        }
+      });
+    });
+
+    assert(
+      ['ADVERTISING', 'BLUETOOTH_OFF', 'NO_ADAPTER', 'UNSUPPORTED'].includes(firstStatus.parsed.status),
+      `Unexpected BLE status: ${firstStatus.parsed.status}`
+    );
+    assert.strictEqual(firstStatus.exitCode, 0, 'BLE engine did not exit cleanly on QUIT');
+  });
+
+  // 11-14. End-to-End HTTP API & Security Tests
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sendtext-qa-'));
   const app = createReceiverApp({
     enableBle: false,
@@ -192,11 +264,13 @@ async function runTests() {
   const port = app.server.address().port;
 
   try {
-    await test('API: GET /api/status returns valid contract', async () => {
+    await test('API: GET /api/status returns v2 contract (with connectedClients & soundEnabled)', async () => {
       const res = await httpRequest(port, 'GET', '/api/status');
       assert.strictEqual(res.status, 200);
       assert.strictEqual(res.json.serviceUuid, BLE_UUIDS.SERVICE);
       assert.strictEqual(typeof res.json.autoCopy, 'boolean');
+      assert.strictEqual(typeof res.json.soundEnabled, 'boolean');
+      assert.strictEqual(typeof res.json.connectedClients, 'number');
     });
 
     await test('API: POST /api/simulate encodes/decodes Vietnamese + XSS payload safely', async () => {
@@ -212,7 +286,7 @@ async function runTests() {
       assert.strictEqual(hist.json.items[0].text, payload);
     });
 
-    await test('API: RedTeam malformed JSON, empty text, invalid setting, path traversal', async () => {
+    await test('API: RedTeam malformed JSON, empty text, bad URI, path traversal, CSRF Origin', async () => {
       const badJson = await httpRequest(port, 'POST', '/api/simulate', '{broken json');
       assert.strictEqual(badJson.status, 400);
 
@@ -222,11 +296,17 @@ async function runTests() {
       const badSetting = await httpRequest(port, 'POST', '/api/settings', { autoCopy: 'yes' });
       assert.strictEqual(badSetting.status, 400);
 
+      const emptySetting = await httpRequest(port, 'POST', '/api/settings', {});
+      assert.strictEqual(emptySetting.status, 400);
+
       const traversal = await httpRequest(port, 'GET', '/../../receiver/server.js');
       assert.strictEqual(traversal.status, 404);
 
       const missingDel = await httpRequest(port, 'DELETE', '/api/history/non-existent-id');
       assert.strictEqual(missingDel.status, 404);
+
+      const malformedUriDel = await httpRequest(port, 'DELETE', '/api/history/%E0%A4%A');
+      assert.strictEqual(malformedUriDel.status, 400);
 
       const csrfAttempt = await httpRequest(
         port,
@@ -238,10 +318,14 @@ async function runTests() {
       assert.strictEqual(csrfAttempt.status, 403);
     });
 
-    await test('API: Settings toggle & history delete lifecycle', async () => {
-      const setRes = await httpRequest(port, 'POST', '/api/settings', { autoCopy: false });
+    await test('API: Settings (autoCopy + soundEnabled) & history delete lifecycle', async () => {
+      const setRes = await httpRequest(port, 'POST', '/api/settings', {
+        autoCopy: false,
+        soundEnabled: false,
+      });
       assert.strictEqual(setRes.status, 200);
       assert.strictEqual(setRes.json.autoCopy, false);
+      assert.strictEqual(setRes.json.soundEnabled, false);
 
       const clearRes = await httpRequest(port, 'DELETE', '/api/history');
       assert.strictEqual(clearRes.status, 200);

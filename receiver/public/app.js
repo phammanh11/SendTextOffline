@@ -6,6 +6,10 @@
     selectedId: null,
     searchQuery: '',
     autoCopy: true,
+    soundEnabled: true,
+    sseDisconnected: false,
+    clearConfirmTimer: null,
+    clearConfirmArmed: false,
     eventSource: null,
   };
 
@@ -13,6 +17,7 @@
     bleBadge: document.getElementById('bleBadge'),
     bleBadgeText: document.getElementById('bleBadgeText'),
     autoCopyToggle: document.getElementById('autoCopyToggle'),
+    soundToggle: document.getElementById('soundToggle'),
     themeToggleBtn: document.getElementById('themeToggleBtn'),
     themeIconSun: document.getElementById('themeIconSun'),
     themeIconMoon: document.getElementById('themeIconMoon'),
@@ -24,14 +29,17 @@
     progressMeta: document.getElementById('progressMeta'),
     progressFill: document.getElementById('progressFill'),
     deviceNameValue: document.getElementById('deviceNameValue'),
+    connectedClientsValue: document.getElementById('connectedClientsValue'),
     serviceUuidValue: document.getElementById('serviceUuidValue'),
     historyCountValue: document.getElementById('historyCountValue'),
     testSimulateBtn: document.getElementById('testSimulateBtn'),
     latestMeta: document.getElementById('latestMeta'),
+    downloadTxtBtn: document.getElementById('downloadTxtBtn'),
     copyLatestBtn: document.getElementById('copyLatestBtn'),
     latestEmptyState: document.getElementById('latestEmptyState'),
     latestContent: document.getElementById('latestContent'),
     clearAllBtn: document.getElementById('clearAllBtn'),
+    clearAllBtnText: document.getElementById('clearAllBtnText'),
     searchInput: document.getElementById('searchInput'),
     historyLoading: document.getElementById('historyLoading'),
     historyEmpty: document.getElementById('historyEmpty'),
@@ -47,6 +55,36 @@
     setTimeout(() => {
       el.remove();
     }, 2800);
+  }
+
+  function playNotificationChime() {
+    if (!state.soundEnabled) return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.09);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.24);
+      setTimeout(() => {
+        ctx.close().catch(() => {});
+      }, 350);
+    } catch {
+      // Ignore if audio autoplay is blocked before user gesture
+    }
   }
 
   function formatTime(iso) {
@@ -81,27 +119,47 @@
     }
   }
 
+  function resetClearConfirm() {
+    if (state.clearConfirmTimer) {
+      clearTimeout(state.clearConfirmTimer);
+      state.clearConfirmTimer = null;
+    }
+    state.clearConfirmArmed = false;
+    els.clearAllBtnText.textContent = 'Xóa hết';
+  }
+
   function renderStatus(status) {
     els.deviceNameValue.textContent = status.deviceName || 'SendText-PC';
     if (status.serviceUuid) {
       els.serviceUuidValue.textContent = status.serviceUuid;
     }
+    const clientCount = Number(status.connectedClients || 0);
+    els.connectedClientsValue.textContent = clientCount > 0
+      ? `${clientCount} thiết bị đang nối`
+      : '0 thiết bị';
+
     els.historyCountValue.textContent = String(status.historyCount ?? state.items.length);
     state.autoCopy = Boolean(status.autoCopy);
     els.autoCopyToggle.checked = state.autoCopy;
+    if (typeof status.soundEnabled === 'boolean') {
+      state.soundEnabled = status.soundEnabled;
+      els.soundToggle.checked = state.soundEnabled;
+    }
 
     els.bleBadge.className = 'status-pill';
     const bleStatus = status.bleStatus || 'STARTING';
 
     if (bleStatus === 'ADVERTISING') {
       els.bleBadge.classList.add('status-advertising');
-      els.bleBadgeText.textContent = 'BLE Sẵn sàng nhận';
+      els.bleBadgeText.textContent = clientCount > 0
+        ? `iPhone đã kết nối (${clientCount})`
+        : 'BLE Sẵn sàng nhận';
       els.alertBanner.classList.add('hidden');
     } else if (bleStatus === 'BLUETOOTH_OFF') {
       els.bleBadge.classList.add('status-off');
       els.bleBadgeText.textContent = 'Bluetooth đang tắt';
       els.alertTitle.textContent = 'Bluetooth trên Windows đang tắt';
-      els.alertMessage.textContent = status.bleMessage || 'Hãy bật Bluetooth trong Windows Settings (tự động thử lại mỗi 4 giây).';
+      els.alertMessage.textContent = status.bleMessage || 'Hãy bật Bluetooth trong Windows Settings (sẽ tự động nhận ngay khi bật).';
       els.alertBanner.classList.remove('hidden');
     } else if (bleStatus === 'ERROR' || bleStatus === 'NO_ADAPTER' || bleStatus === 'UNSUPPORTED' || bleStatus === 'STOPPED') {
       els.bleBadge.classList.add('status-error');
@@ -116,14 +174,19 @@
     }
   }
 
+  function getSelectedItem() {
+    return state.items.find((x) => x.id === state.selectedId) || state.items[0] || null;
+  }
+
   function renderSelectedItem() {
-    const item = state.items.find((x) => x.id === state.selectedId) || state.items[0] || null;
+    const item = getSelectedItem();
     if (!item) {
       state.selectedId = null;
       els.latestEmptyState.classList.remove('hidden');
       els.latestContent.classList.add('hidden');
       els.latestMeta.classList.add('hidden');
       els.copyLatestBtn.disabled = true;
+      els.downloadTxtBtn.disabled = true;
       return;
     }
 
@@ -132,8 +195,9 @@
     els.latestContent.classList.remove('hidden');
     els.latestContent.textContent = item.text;
     els.latestMeta.classList.remove('hidden');
-    els.latestMeta.textContent = `${formatTime(item.receivedAt)} • ${item.charLength} ký tự (${formatBytes(item.byteLength)})`;
+    els.latestMeta.textContent = `${formatTime(item.receivedAt)} • ${item.charLength} ký tự (${formatBytes(item.byteLength)}) • CRC32 OK`;
     els.copyLatestBtn.disabled = false;
+    els.downloadTxtBtn.disabled = false;
   }
 
   function renderHistory() {
@@ -241,8 +305,8 @@
         apiFetch('/api/history'),
       ]);
       state.items = Array.isArray(historyData.items) ? historyData.items : [];
-      if (state.items.length > 0) {
-        state.selectedId = state.items[0].id;
+      if (!state.selectedId || !state.items.some((x) => x.id === state.selectedId)) {
+        state.selectedId = state.items[0]?.id || null;
       }
       renderStatus(status);
       renderHistory();
@@ -262,6 +326,22 @@
     } catch (err) {
       showToast(`Lỗi copy: ${err.message}`, true);
     }
+  }
+
+  function downloadSelectedAsTxt() {
+    const item = getSelectedItem();
+    if (!item) return;
+    const blob = new Blob([item.text], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date(item.receivedAt || Date.now()).toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    a.href = url;
+    a.download = `SendText-${stamp}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast('Đã tải file .txt');
   }
 
   async function deleteItemById(id) {
@@ -284,6 +364,25 @@
     }
     const es = new EventSource('/api/events');
     state.eventSource = es;
+
+    es.onopen = () => {
+      if (state.sseDisconnected) {
+        state.sseDisconnected = false;
+        showToast('Đã kết nối lại với server cục bộ');
+        loadInitialData();
+      }
+    };
+
+    es.onerror = () => {
+      if (!state.sseDisconnected) {
+        state.sseDisconnected = true;
+        els.bleBadge.className = 'status-pill status-error';
+        els.bleBadgeText.textContent = 'Mất kết nối server';
+        els.alertTitle.textContent = 'Mất kết nối tới server cục bộ';
+        els.alertMessage.textContent = 'Có thể cửa sổ Start-Receiver.bat đã bị đóng. Hãy mở lại để tiếp tục nhận text.';
+        els.alertBanner.classList.remove('hidden');
+      }
+    };
 
     es.addEventListener('status', (e) => {
       try {
@@ -314,6 +413,7 @@
         state.items = [item, ...state.items.filter((x) => x.id !== item.id)];
         state.selectedId = item.id;
         renderHistory();
+        playNotificationChime();
         const suffix = item.copiedToClipboard ? ' (đã tự động Copy)' : '';
         showToast(`Đã nhận ${item.charLength} ký tự${suffix}`);
       } catch {}
@@ -354,13 +454,38 @@
     }
   });
 
+  els.soundToggle.addEventListener('change', async () => {
+    const soundEnabled = els.soundToggle.checked;
+    try {
+      await apiFetch('/api/settings', {
+        method: 'POST',
+        body: JSON.stringify({ soundEnabled }),
+      });
+      state.soundEnabled = soundEnabled;
+      if (soundEnabled) playNotificationChime();
+      showToast(soundEnabled ? 'Đã bật âm báo khi nhận tin mới' : 'Đã tắt âm báo');
+    } catch (err) {
+      els.soundToggle.checked = !soundEnabled;
+      showToast(`Không lưu được cài đặt: ${err.message}`, true);
+    }
+  });
+
   els.copyLatestBtn.addEventListener('click', () => {
     if (state.selectedId) {
       copyItemById(state.selectedId);
     }
   });
 
+  els.downloadTxtBtn.addEventListener('click', downloadSelectedAsTxt);
+
   els.clearAllBtn.addEventListener('click', async () => {
+    if (!state.clearConfirmArmed) {
+      state.clearConfirmArmed = true;
+      els.clearAllBtnText.textContent = 'Xác nhận xóa?';
+      state.clearConfirmTimer = setTimeout(resetClearConfirm, 3000);
+      return;
+    }
+    resetClearConfirm();
     try {
       await apiFetch('/api/history', { method: 'DELETE' });
       state.items = [];
@@ -390,8 +515,8 @@
     els.testSimulateBtn.disabled = true;
     try {
       const sampleText = [
-        'Xin chào! Đây là tin nhắn kiểm thử giao thức BLE UTF-8 tiếng Việt có dấu.',
-        'Dòng 2: Kiểm tra ký tự đặc biệt: <>&"\' `code` — 100% nguyên vẹn.',
+        'Xin chào! Đây là tin nhắn kiểm thử giao thức BLE v2 UTF-8 tiếng Việt có dấu.',
+        'Dòng 2: Kiểm tra ký tự đặc biệt: <>&"\' `code` — 100% nguyên vẹn & xác thực CRC32.',
         `Thời gian test: ${new Date().toLocaleTimeString('vi-VN')}`,
       ].join('\n');
       const res = await apiFetch('/api/simulate', {

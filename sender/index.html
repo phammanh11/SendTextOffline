@@ -22,7 +22,7 @@
         </div>
         <div>
           <h1 class="brand-title">SendTextOffline</h1>
-          <p class="brand-sub">Gửi Text sang Laptop qua Bluetooth</p>
+          <p class="brand-sub">Gửi Text sang Laptop qua Bluetooth BLE</p>
         </div>
       </div>
       <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Đổi giao diện Sáng/Tối">
@@ -71,6 +71,10 @@
           <input type="checkbox" id="scanAllToggle">
           <span>Quét tất cả thiết bị BLE (bật nếu không thấy tên Laptop)</span>
         </label>
+        <label class="checkbox-label">
+          <input type="checkbox" id="autoClearToggle">
+          <span>Tự xóa ô văn bản sau khi gửi thành công</span>
+        </label>
       </div>
     </section>
 
@@ -88,13 +92,13 @@
         id="textInput"
         class="text-input"
         rows="7"
-        placeholder="Dán đoạn text, bài giải hoặc đoạn code vào đây..."
+        placeholder="Dán đoạn text, bài giải hoặc đoạn code vào đây... (Ctrl+Enter để gửi nhanh)"
         spellcheck="false"
       ></textarea>
 
       <div class="composer-stats">
         <span id="statsText">0 ký tự • 0 B</span>
-        <span id="chunksText">0 gói BLE</span>
+        <span id="chunksText">0 gói BLE (MTU 160B)</span>
       </div>
 
       <!-- Progress Bar -->

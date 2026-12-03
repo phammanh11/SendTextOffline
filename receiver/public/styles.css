@@ -456,6 +456,19 @@ html, body {
 }
 
 /* Latest Content Panel */
+.card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.section-desc code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.82rem;
+  color: var(--color-primary);
+}
+
 .latest-header-left {
   display: flex;
   align-items: center;

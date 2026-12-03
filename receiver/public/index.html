@@ -18,7 +18,7 @@
         </div>
         <div>
           <h1 class="brand-title">SendTextOffline</h1>
-          <p class="brand-subtitle">Laptop BLE Receiver • 100% Offline</p>
+          <p class="brand-subtitle">Native WinRT BLE Receiver • 100% Offline</p>
         </div>
       </div>
 
@@ -28,10 +28,16 @@
           <span id="bleBadgeText">Đang khởi động BLE...</span>
         </div>
 
-        <label class="toggle-control" title="Tự động copy vào Clipboard khi nhận được text mới">
+        <label class="toggle-control" title="Tự động copy vào Clipboard Windows khi nhận được text mới">
           <input type="checkbox" id="autoCopyToggle" checked>
           <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
           <span class="toggle-label">Auto-Copy</span>
+        </label>
+
+        <label class="toggle-control" title="Phát âm thanh báo nhẹ khi nhận text mới">
+          <input type="checkbox" id="soundToggle" checked>
+          <span class="toggle-track" aria-hidden="true"><span class="toggle-thumb"></span></span>
+          <span class="toggle-label">Âm báo</span>
         </label>
 
         <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="Đổi giao diện Sáng/Tối" title="Đổi giao diện Sáng/Tối">
@@ -45,7 +51,7 @@
       </div>
     </header>
 
-    <!-- Alert Banner (Bluetooth OFF / Error) -->
+    <!-- Alert Banner (Bluetooth OFF / Server Error) -->
     <section id="alertBanner" class="alert-banner hidden" role="alert">
       <div class="alert-content">
         <svg class="alert-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -53,7 +59,7 @@
         </svg>
         <div>
           <p id="alertTitle" class="alert-title">Bluetooth đang tắt</p>
-          <p id="alertMessage" class="alert-message">Hãy bật Bluetooth trong Windows Settings rồi bấm Thử lại.</p>
+          <p id="alertMessage" class="alert-message">Hãy bật Bluetooth trong Windows Settings (sẽ tự động nhận ngay khi bật).</p>
         </div>
       </div>
       <button id="retryBleBtn" class="btn btn-secondary" type="button">
@@ -83,9 +89,9 @@
           <div class="card-header">
             <div>
               <h2 class="section-title">Thông tin kết nối Bluetooth</h2>
-              <p class="section-desc">Trên iPhone mở Web Sender bằng ứng dụng <strong>Bluefy</strong> và chọn đúng tên máy này.</p>
+              <p class="section-desc">Trên iPhone mở <strong>Bluefy</strong> truy cập <code>https://sendtextoffline.pages.dev</code> rồi chọn đúng tên máy này.</p>
             </div>
-            <button id="testSimulateBtn" class="btn btn-ghost" type="button" title="Thử nghiệm toàn bộ luồng ghép gói BLE + Auto-Copy">
+            <button id="testSimulateBtn" class="btn btn-ghost" type="button" title="Thử nghiệm toàn bộ luồng ghép gói BLE + CRC32 + Auto-Copy">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polygon points="6 3 20 12 6 21 6 3"/>
               </svg>
@@ -98,12 +104,12 @@
               <strong id="deviceNameValue" class="meta-value">Đang tải...</strong>
             </div>
             <div class="meta-item">
-              <span class="meta-label">Service UUID</span>
-              <code id="serviceUuidValue" class="meta-code">6e400001-b5a3-f393-e0a9-e50e24dcca9e</code>
+              <span class="meta-label">Thiết bị iPhone đang nối</span>
+              <strong id="connectedClientsValue" class="meta-value">0 thiết bị</strong>
             </div>
             <div class="meta-item">
-              <span class="meta-label">Tổng tin đã nhận</span>
-              <strong id="historyCountValue" class="meta-value">0</strong>
+              <span class="meta-label">Service UUID</span>
+              <code id="serviceUuidValue" class="meta-code">6e400001-b5a3-f393-e0a9-e50e24dcca9e</code>
             </div>
           </div>
         </section>
@@ -116,6 +122,12 @@
               <span id="latestMeta" class="meta-pill hidden"></span>
             </div>
             <div class="card-actions">
+              <button id="downloadTxtBtn" class="btn btn-secondary" type="button" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>
+                </svg>
+                <span>Tải .txt</span>
+              </button>
               <button id="copyLatestBtn" class="btn btn-primary" type="button" disabled>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>
@@ -133,7 +145,7 @@
             </div>
             <h3 class="empty-title">Chưa có văn bản nào được gửi tới</h3>
             <p class="empty-desc">
-              Bật Bluetooth trên laptop, mở trang Web Sender trên iPhone bằng <strong>Bluefy</strong>, kết nối tới máy tính và nhấn Gửi. Văn bản sẽ hiện ngay tại đây và tự động copy vào Clipboard.
+              Bật Bluetooth trên laptop, mở <code>https://sendtextoffline.pages.dev</code> trong <strong>Bluefy</strong> trên iPhone, bấm Kết nối và gửi văn bản. Nội dung sẽ hiện ngay tại đây và tự động copy vào Clipboard.
             </p>
           </div>
 
@@ -144,12 +156,15 @@
       <!-- Right Column: History Sidebar -->
       <aside class="card history-column" aria-label="Lịch sử văn bản đã nhận">
         <div class="card-header">
-          <h2 class="section-title">Lịch sử đã nhận</h2>
+          <div class="latest-header-left">
+            <h2 class="section-title">Lịch sử đã nhận</h2>
+            <span id="historyCountValue" class="meta-pill">0</span>
+          </div>
           <button id="clearAllBtn" class="btn btn-danger-ghost" type="button" disabled>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
             </svg>
-            <span>Xóa hết</span>
+            <span id="clearAllBtnText">Xóa hết</span>
           </button>
         </div>
 

@@ -3,12 +3,20 @@
 (() => {
   const SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   const RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+  const TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+
   const PACKET_START = 0x01;
   const PACKET_DATA = 0x02;
   const PACKET_END = 0x03;
-  const MAX_CHUNK_PAYLOAD = 160;
+  const PACKET_ACK_OK = 0x10;
+  const PACKET_NACK_CRC = 0x11;
+  const PACKET_NACK_MISSING = 0x12;
+
+  const CHUNK_TIERS = [160, 80, 20]; // Adaptive MTU fallback tiers
   const MAX_MESSAGE_BYTES = 256 * 1024;
+  const ACK_TIMEOUT_MS = 3500;
   const HISTORY_STORAGE_KEY = 'sendtext_sender_history_v1';
+  const AUTOCLEAR_STORAGE_KEY = 'sendtext_sender_autoclear_v1';
 
   // IEEE 802.3 CRC32 table (matches shared/protocol.js byte-for-byte)
   const CRC32_TABLE = new Uint32Array(256);
@@ -28,7 +36,7 @@
     return (crc ^ 0xffffffff) >>> 0;
   }
 
-  function encodeTextToFrames(text) {
+  function encodeTextToFrames(text, chunkPayloadSize) {
     const encoder = new TextEncoder();
     const utf8Bytes = encoder.encode(text);
     if (utf8Bytes.length === 0) {
@@ -38,7 +46,12 @@
       throw new Error(`Nội dung vượt quá giới hạn ${Math.round(MAX_MESSAGE_BYTES / 1024)} KB.`);
     }
 
-    const totalChunks = Math.ceil(utf8Bytes.length / MAX_CHUNK_PAYLOAD);
+    const effectiveChunk = Math.max(20, Math.min(chunkPayloadSize || CHUNK_TIERS[0], CHUNK_TIERS[0]));
+    const totalChunks = Math.ceil(utf8Bytes.length / effectiveChunk);
+    if (totalChunks > 0xffff) {
+      throw new Error('Văn bản quá dài cho kích thước gói BLE hiện tại.');
+    }
+
     const msgId = (Math.floor(Math.random() * 0xfffe) + 1) & 0xffff;
     const crc32 = computeCrc32(utf8Bytes);
     const frames = [];
@@ -56,8 +69,8 @@
 
     // DATA frames
     for (let seq = 0; seq < totalChunks; seq++) {
-      const start = seq * MAX_CHUNK_PAYLOAD;
-      const end = Math.min(start + MAX_CHUNK_PAYLOAD, utf8Bytes.length);
+      const start = seq * effectiveChunk;
+      const end = Math.min(start + effectiveChunk, utf8Bytes.length);
       const slice = utf8Bytes.subarray(start, end);
       const dataFrame = new Uint8Array(5 + slice.length);
       const view = new DataView(dataFrame.buffer);
@@ -75,13 +88,17 @@
     endView.setUint16(1, msgId, false);
     frames.push(new Uint8Array(endBuf));
 
-    return { msgId, totalChunks, totalBytes: utf8Bytes.length, crc32, frames };
+    return { msgId, totalChunks, totalBytes: utf8Bytes.length, crc32, chunkSize: effectiveChunk, frames };
   }
 
   const state = {
     device: null,
     server: null,
     rxChar: null,
+    txChar: null,
+    ackEnabled: false,
+    pendingAck: null, // { msgId, resolve, timer }
+    chunkTierIndex: 0,
     isConnecting: false,
     isSending: false,
     cancelRequested: false,
@@ -101,6 +118,7 @@
     connectBtn: document.getElementById('connectBtn'),
     connectBtnText: document.getElementById('connectBtnText'),
     scanAllToggle: document.getElementById('scanAllToggle'),
+    autoClearToggle: document.getElementById('autoClearToggle'),
     pasteBtn: document.getElementById('pasteBtn'),
     clearBtn: document.getElementById('clearBtn'),
     textInput: document.getElementById('textInput'),
@@ -123,12 +141,16 @@
     el.className = `toast${isError ? ' toast-error' : ''}`;
     el.textContent = message;
     els.toastContainer.appendChild(el);
-    setTimeout(() => el.remove(), 2600);
+    setTimeout(() => el.remove(), 2800);
   }
 
   function formatBytes(bytes) {
     if (bytes < 1024) return `${bytes} B`;
     return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+
+  function currentChunkSize() {
+    return CHUNK_TIERS[Math.min(state.chunkTierIndex, CHUNK_TIERS.length - 1)];
   }
 
   function applyTheme(theme) {
@@ -168,7 +190,9 @@
     } else if (connected) {
       els.connDot.className = 'conn-dot dot-connected';
       els.connTitle.textContent = state.device.name || 'Laptop BLE';
-      els.connSub.textContent = 'Đã kết nối • Sẵn sàng gửi Text';
+      els.connSub.textContent = state.ackEnabled
+        ? 'Đã kết nối • Xác thực 2 chiều CRC32'
+        : 'Đã kết nối • Sẵn sàng gửi Text';
       els.connectBtnText.textContent = 'Ngắt kết nối';
     } else {
       els.connDot.className = 'conn-dot dot-disconnected';
@@ -194,13 +218,14 @@
     const text = els.textInput.value;
     const bytes = new TextEncoder().encode(text).length;
     state.currentByteLength = bytes;
-    const chunks = bytes > 0 ? Math.ceil(bytes / MAX_CHUNK_PAYLOAD) : 0;
+    const cSize = currentChunkSize();
+    const chunks = bytes > 0 ? Math.ceil(bytes / cSize) : 0;
     const isOverLimit = bytes > MAX_MESSAGE_BYTES;
     els.statsText.textContent = isOverLimit
       ? `${text.length} ký tự • ${formatBytes(bytes)} (Vượt giới hạn ${Math.round(MAX_MESSAGE_BYTES / 1024)} KB!)`
       : `${text.length} ký tự • ${formatBytes(bytes)}`;
     els.statsText.classList.toggle('stats-error', isOverLimit);
-    els.chunksText.textContent = `${chunks} gói BLE`;
+    els.chunksText.textContent = `${chunks} gói BLE (MTU ${cSize}B)`;
     updateUiState();
   }
 
@@ -271,11 +296,59 @@
     }
   }
 
+  function handleTxNotification(event) {
+    const view = event && event.target && event.target.value;
+    if (!view || view.byteLength < 4) return;
+
+    const ackType = view.getUint8(0);
+    const msgId = view.getUint16(1, false);
+    const code = view.getUint8(3);
+
+    if (state.pendingAck && state.pendingAck.msgId === msgId) {
+      const pending = state.pendingAck;
+      state.pendingAck = null;
+      clearTimeout(pending.timer);
+      pending.resolve({ ackType, msgId, code });
+    }
+  }
+
+  function clearPendingAck() {
+    if (state.pendingAck) {
+      clearTimeout(state.pendingAck.timer);
+      state.pendingAck.resolve(null);
+      state.pendingAck = null;
+    }
+  }
+
+  function waitForAck(msgId) {
+    if (!state.ackEnabled) {
+      return Promise.resolve(null);
+    }
+    clearPendingAck();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (state.pendingAck && state.pendingAck.msgId === msgId) {
+          state.pendingAck = null;
+        }
+        resolve(null);
+      }, ACK_TIMEOUT_MS);
+      state.pendingAck = { msgId, resolve, timer };
+    });
+  }
+
   function handleDisconnected() {
     const wasManual = state.manualDisconnect;
     state.manualDisconnect = false;
+    clearPendingAck();
+    if (state.txChar) {
+      try {
+        state.txChar.removeEventListener('characteristicvaluechanged', handleTxNotification);
+      } catch {}
+    }
     state.server = null;
     state.rxChar = null;
+    state.txChar = null;
+    state.ackEnabled = false;
     state.isConnecting = false;
     updateUiState();
     showToast(
@@ -292,11 +365,14 @@
 
     if (isConnected()) {
       state.manualDisconnect = true;
+      clearPendingAck();
       try {
         state.device.gatt.disconnect();
       } catch {}
       state.server = null;
       state.rxChar = null;
+      state.txChar = null;
+      state.ackEnabled = false;
       updateUiState();
       return;
     }
@@ -317,9 +393,26 @@
       const service = await server.getPrimaryService(SERVICE_UUID);
       const rxChar = await service.getCharacteristic(RX_CHAR_UUID);
 
+      let txChar = null;
+      let ackEnabled = false;
+      try {
+        txChar = await service.getCharacteristic(TX_CHAR_UUID);
+        await txChar.startNotifications();
+        txChar.removeEventListener('characteristicvaluechanged', handleTxNotification);
+        txChar.addEventListener('characteristicvaluechanged', handleTxNotification);
+        ackEnabled = true;
+      } catch {
+        // Fallback gracefully if client/Bluefy version does not allow TX notifications
+        ackEnabled = false;
+      }
+
       state.device = device;
       state.server = server;
       state.rxChar = rxChar;
+      state.txChar = txChar;
+      state.ackEnabled = ackEnabled;
+      state.chunkTierIndex = 0; // Start at fastest MTU tier on fresh connection
+      updateStats();
       showToast(`Đã kết nối tới ${device.name || 'Laptop'}!`);
     } catch (err) {
       if (err && err.name !== 'NotFoundError') {
@@ -329,6 +422,46 @@
       state.isConnecting = false;
       updateUiState();
     }
+  }
+
+  async function transmitOnce(text, chunkSize) {
+    const encoded = encodeTextToFrames(text, chunkSize);
+    const totalFrames = encoded.frames.length;
+    els.sendProgressLabel.textContent = `Đang gửi ${encoded.totalChunks} gói BLE (${encoded.chunkSize}B/gói)...`;
+
+    // Arm ACK listener right before sending END frame
+    let ackPromise = null;
+    for (let i = 0; i < totalFrames; i++) {
+      if (state.cancelRequested) {
+        throw Object.assign(new Error('Đã hủy gửi.'), { isCancel: true });
+      }
+      if (i === totalFrames - 1 && state.ackEnabled) {
+        ackPromise = waitForAck(encoded.msgId);
+      }
+      try {
+        await writeBlePacket(state.rxChar, encoded.frames[i]);
+      } catch (writeErr) {
+        clearPendingAck();
+        throw Object.assign(writeErr || new Error('BLE write failed'), { isWriteError: true, frameIndex: i });
+      }
+
+      const pct = Math.round(((i + 1) / totalFrames) * 100);
+      els.sendProgressFill.style.width = `${pct}%`;
+      els.sendProgressPct.textContent = `${pct}%`;
+    }
+
+    if (ackPromise) {
+      els.sendProgressLabel.textContent = 'Đang chờ Laptop xác thực CRC32...';
+      const ack = await ackPromise;
+      if (ack && ack.ackType === PACKET_ACK_OK) {
+        return { verified: true, encoded };
+      }
+      if (ack && (ack.ackType === PACKET_NACK_CRC || ack.ackType === PACKET_NACK_MISSING)) {
+        throw Object.assign(new Error('Laptop báo lỗi toàn vẹn gói tin (CRC/Thiếu gói).'), { isNack: true });
+      }
+    }
+
+    return { verified: false, encoded };
   }
 
   async function sendCurrentText() {
@@ -341,12 +474,8 @@
       showToast('Vui lòng nhập hoặc dán nội dung cần gửi.', true);
       return;
     }
-
-    let encoded;
-    try {
-      encoded = encodeTextToFrames(text);
-    } catch (err) {
-      showToast(err.message, true);
+    if (state.currentByteLength > MAX_MESSAGE_BYTES) {
+      showToast(`Nội dung vượt quá giới hạn ${Math.round(MAX_MESSAGE_BYTES / 1024)} KB.`, true);
       return;
     }
 
@@ -355,20 +484,46 @@
     els.sendProgressWrap.classList.remove('hidden');
     els.sendProgressFill.style.width = '0%';
     els.sendProgressPct.textContent = '0%';
-    els.sendProgressLabel.textContent = `Đang gửi ${encoded.totalChunks} gói BLE...`;
     updateUiState();
 
     const startedAt = performance.now();
     try {
-      const totalFrames = encoded.frames.length;
-      for (let i = 0; i < totalFrames; i++) {
-        if (state.cancelRequested) {
-          throw new Error('Đã hủy gửi.');
+      let result = null;
+      let attempts = 0;
+      let nackRetries = 0;
+      const maxAttempts = CHUNK_TIERS.length + 2;
+
+      while (attempts < maxAttempts) {
+        attempts += 1;
+        try {
+          result = await transmitOnce(text, currentChunkSize());
+          break;
+        } catch (err) {
+          if (err && err.isCancel) {
+            throw err;
+          }
+          if (!isConnected()) {
+            throw new Error('Kết nối Bluetooth bị ngắt giữa chừng.');
+          }
+          // Adaptive MTU downgrade on write error (e.g., iOS/Bluefy MTU limit)
+          if (err && err.isWriteError && state.chunkTierIndex < CHUNK_TIERS.length - 1) {
+            state.chunkTierIndex += 1;
+            updateStats();
+            els.sendProgressFill.style.width = '0%';
+            els.sendProgressPct.textContent = '0%';
+            showToast(`Tự giảm kích thước gói xuống ${currentChunkSize()}B để tương thích MTU...`);
+            continue;
+          }
+          // Auto-retry once on NACK CRC/missing chunk (independent of MTU adjustments)
+          if (err && err.isNack && nackRetries < 1) {
+            nackRetries += 1;
+            els.sendProgressFill.style.width = '0%';
+            els.sendProgressPct.textContent = '0%';
+            showToast('Phát hiện nhiễu sóng BLE, đang tự gửi lại...');
+            continue;
+          }
+          throw err;
         }
-        await writeBlePacket(state.rxChar, encoded.frames[i]);
-        const pct = Math.round(((i + 1) / totalFrames) * 100);
-        els.sendProgressFill.style.width = `${pct}%`;
-        els.sendProgressPct.textContent = `${pct}%`;
       }
 
       const elapsed = Math.max(1, Math.round(performance.now() - startedAt));
@@ -381,15 +536,22 @@
       saveHistory();
       renderHistory();
 
-      showToast(`Đã gửi xong ${text.length} ký tự (${elapsed} ms)!`);
+      if (els.autoClearToggle.checked) {
+        els.textInput.value = '';
+        updateStats();
+      }
+
+      const badge = result && result.verified ? ' • CRC32 OK' : '';
+      showToast(`Đã gửi ${text.length} ký tự (${elapsed} ms${badge})!`);
     } catch (err) {
       showToast(`Gửi thất bại: ${err.message || err}`, true);
     } finally {
+      clearPendingAck();
       state.isSending = false;
       state.cancelRequested = false;
       setTimeout(() => {
         els.sendProgressWrap.classList.add('hidden');
-      }, 600);
+      }, 650);
       updateUiState();
     }
   }
@@ -402,6 +564,18 @@
   });
 
   els.textInput.addEventListener('input', updateStats);
+  els.textInput.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !els.sendBtn.disabled) {
+      e.preventDefault();
+      sendCurrentText();
+    }
+  });
+
+  els.autoClearToggle.addEventListener('change', () => {
+    try {
+      localStorage.setItem(AUTOCLEAR_STORAGE_KEY, els.autoClearToggle.checked ? '1' : '0');
+    } catch {}
+  });
 
   els.pasteBtn.addEventListener('click', async () => {
     try {
@@ -443,6 +617,7 @@
   // Init
   const savedTheme = localStorage.getItem('sendtext_sender_theme') || 'dark';
   applyTheme(savedTheme);
+  els.autoClearToggle.checked = localStorage.getItem(AUTOCLEAR_STORAGE_KEY) === '1';
   loadHistory();
   updateStats();
 })();
