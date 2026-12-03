@@ -7,6 +7,8 @@
  *  0x01 START: [type(1), msgId(2), totalChunks(2), totalBytes(4), crc32(4), flags(1)] = 14 bytes
  *  0x02 DATA : [type(1), msgId(2), seq(2), ...payloadBytes(<=160)]
  *  0x03 END  : [type(1), msgId(2)] = 3 bytes
+ *  0x04 HELLO: [type(1), clientId(2)] = 3 bytes (connect & 4s heartbeat)
+ *  0x05 BYE  : [type(1), clientId(2)] = 3 bytes (explicit disconnect)
  *
  * ACK types (Laptop -> iPhone notify):
  *  0x10 ACK_OK
@@ -25,6 +27,8 @@ const PACKET_TYPE = Object.freeze({
   START: 0x01,
   DATA: 0x02,
   END: 0x03,
+  HELLO: 0x04,
+  BYE: 0x05,
   ACK_OK: 0x10,
   NACK_CRC_ERROR: 0x11,
   NACK_MISSING_CHUNK: 0x12,
@@ -124,6 +128,13 @@ function buildAckPacket(ackType, msgId, code = 0) {
   return buf;
 }
 
+function encodePresencePacket(type, clientId) {
+  const buf = Buffer.alloc(3);
+  buf.writeUInt8(type & 0xff, 0);
+  buf.writeUInt16BE(clientId & 0xffff, 1);
+  return buf;
+}
+
 class BleFrameAssembler {
   constructor(options = {}) {
     this.sessions = new Map();
@@ -161,6 +172,14 @@ class BleFrameAssembler {
 
     const type = buf.readUInt8(0);
     const msgId = buf.readUInt16BE(1);
+
+    if (type === PACKET_TYPE.HELLO) {
+      return { status: 'hello', clientId: msgId };
+    }
+
+    if (type === PACKET_TYPE.BYE) {
+      return { status: 'bye', clientId: msgId };
+    }
 
     if (type === PACKET_TYPE.START) {
       if (buf.length < 14) {
@@ -384,6 +403,7 @@ module.exports = {
   SESSION_TIMEOUT_MS,
   computeCrc32,
   encodeTextToFrames,
+  encodePresencePacket,
   buildAckPacket,
   BleFrameAssembler,
 };

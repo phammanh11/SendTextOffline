@@ -204,8 +204,63 @@ function createReceiverApp(options = {}) {
   };
 
   const sseClients = new Set();
+  const activeClients = new Map(); // clientId -> lastSeenMs (App-level BLE presence)
+  const CLIENT_PRESENCE_TIMEOUT_MS = options.clientPresenceTimeoutMs || 10000;
   let bleProcess = null;
   let bleRetryTimer = null;
+
+  function syncActiveClientsCount() {
+    const count = activeClients.size;
+    if (bleState.connectedClients !== count) {
+      updateBleState({ connectedClients: count });
+    }
+  }
+
+  function pruneExpiredClients(now = Date.now()) {
+    let removed = false;
+    for (const [cid, lastSeen] of activeClients.entries()) {
+      if (now - lastSeen > CLIENT_PRESENCE_TIMEOUT_MS) {
+        activeClients.delete(cid);
+        removed = true;
+      }
+    }
+    if (removed) {
+      syncActiveClientsCount();
+    }
+  }
+
+  function touchAllActiveClients(now = Date.now()) {
+    for (const cid of activeClients.keys()) {
+      activeClients.set(cid, now);
+    }
+  }
+
+  function handleIncomingBlePacket(rawBuf) {
+    const feedRes = assembler.feedPacket(rawBuf);
+    if (!feedRes) return null;
+
+    if (feedRes.status === 'hello') {
+      activeClients.set(feedRes.clientId, Date.now());
+      syncActiveClientsCount();
+      return feedRes;
+    }
+
+    if (feedRes.status === 'bye') {
+      activeClients.delete(feedRes.clientId);
+      syncActiveClientsCount();
+      return feedRes;
+    }
+
+    // Any real transfer packet also proves client is alive
+    if (feedRes.status === 'started' || feedRes.status === 'chunk' || feedRes.status === 'complete') {
+      touchAllActiveClients();
+    }
+
+    if (feedRes.ack) {
+      sendBleCommand(`NOTIFY:${feedRes.ack.toString('base64')}`);
+    }
+    return feedRes;
+  }
 
   function broadcastSse(eventName, payload) {
     const data = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -300,7 +355,8 @@ function createReceiverApp(options = {}) {
 
   const cleanupTimer = setInterval(() => {
     assembler.cleanupExpired();
-  }, 10000);
+    pruneExpiredClients();
+  }, 2000);
   if (typeof cleanupTimer.unref === 'function') {
     cleanupTimer.unref();
   }
@@ -370,24 +426,25 @@ function createReceiverApp(options = {}) {
         try {
           const msg = JSON.parse(trimmed);
           if (msg.type === 'status') {
+            const nextStatus = msg.status || 'ERROR';
+            if (nextStatus !== 'ADVERTISING') {
+              activeClients.clear();
+            }
             updateBleState({
-              status: msg.status || 'ERROR',
+              status: nextStatus,
               deviceName: msg.deviceName || bleState.deviceName,
-              connectedClients: typeof msg.connectedClients === 'number'
-                ? msg.connectedClients
-                : bleState.connectedClients,
+              connectedClients: activeClients.size,
               message: msg.message || '',
             });
           } else if (msg.type === 'clients' && typeof msg.count === 'number') {
-            updateBleState({
-              connectedClients: msg.count,
-            });
+            // If OS reports 0 active GATT sessions, immediately clear app-level presence
+            if (msg.count === 0 && activeClients.size > 0) {
+              activeClients.clear();
+              syncActiveClientsCount();
+            }
           } else if (msg.type === 'packet' && typeof msg.data === 'string') {
             const rawBuf = Buffer.from(msg.data, 'base64');
-            const feedRes = assembler.feedPacket(rawBuf);
-            if (feedRes && feedRes.ack) {
-              sendBleCommand(`NOTIFY:${feedRes.ack.toString('base64')}`);
-            }
+            handleIncomingBlePacket(rawBuf);
           } else if (msg.type === 'error') {
             broadcastSse('transfer_error', {
               code: 'BLE_PACKET_ERROR',
@@ -652,6 +709,8 @@ function createReceiverApp(options = {}) {
     server,
     startBleWorker,
     stopBleWorker,
+    handleIncomingBlePacket,
+    pruneExpiredClients,
     shutdown,
   };
 }

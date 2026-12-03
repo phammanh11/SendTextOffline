@@ -8,6 +8,8 @@
   const PACKET_START = 0x01;
   const PACKET_DATA = 0x02;
   const PACKET_END = 0x03;
+  const PACKET_HELLO = 0x04;
+  const PACKET_BYE = 0x05;
   const PACKET_ACK_OK = 0x10;
   const PACKET_NACK_CRC = 0x11;
   const PACKET_NACK_MISSING = 0x12;
@@ -15,6 +17,7 @@
   const CHUNK_TIERS = [160, 80, 20]; // Adaptive MTU fallback tiers
   const MAX_MESSAGE_BYTES = 256 * 1024;
   const ACK_TIMEOUT_MS = 3500;
+  const HEARTBEAT_INTERVAL_MS = 4000;
   const HISTORY_STORAGE_KEY = 'sendtext_sender_history_v1';
   const AUTOCLEAR_STORAGE_KEY = 'sendtext_sender_autoclear_v1';
 
@@ -91,11 +94,22 @@
     return { msgId, totalChunks, totalBytes: utf8Bytes.length, crc32, chunkSize: effectiveChunk, frames };
   }
 
+  function buildPresencePacket(type, clientId) {
+    const buf = new ArrayBuffer(3);
+    const view = new DataView(buf);
+    view.setUint8(0, type);
+    view.setUint16(1, clientId & 0xffff, false);
+    return new Uint8Array(buf);
+  }
+
   const state = {
     device: null,
     server: null,
     rxChar: null,
     txChar: null,
+    clientId: (Math.floor(Math.random() * 0xfffe) + 1) & 0xffff,
+    heartbeatTimer: null,
+    heartbeatInFlight: false,
     ackEnabled: false,
     pendingAck: null, // { msgId, resolve, timer }
     chunkTierIndex: 0,
@@ -288,12 +302,19 @@
     }
   }
 
-  async function writeBlePacket(characteristic, uint8Array) {
-    if (typeof characteristic.writeValueWithResponse === 'function') {
-      await characteristic.writeValueWithResponse(uint8Array);
-    } else {
-      await characteristic.writeValue(uint8Array);
-    }
+  let bleWriteChain = Promise.resolve();
+
+  function writeBlePacket(characteristic, uint8Array) {
+    const run = async () => {
+      if (typeof characteristic.writeValueWithResponse === 'function') {
+        await characteristic.writeValueWithResponse(uint8Array);
+      } else {
+        await characteristic.writeValue(uint8Array);
+      }
+    };
+    const next = bleWriteChain.then(run, run);
+    bleWriteChain = next.catch(() => {});
+    return next;
   }
 
   function handleTxNotification(event) {
@@ -336,9 +357,42 @@
     });
   }
 
+  function stopHeartbeat() {
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    state.heartbeatInFlight = false;
+  }
+
+  async function sendPresence(type) {
+    if (!isConnected() || !state.rxChar) return;
+    try {
+      await writeBlePacket(state.rxChar, buildPresencePacket(type, state.clientId));
+    } catch {
+      // Ignore transient presence write failures
+    }
+  }
+
+  function startHeartbeat() {
+    stopHeartbeat();
+    state.heartbeatTimer = setInterval(async () => {
+      if (!isConnected() || state.isSending || state.heartbeatInFlight) return;
+      state.heartbeatInFlight = true;
+      try {
+        await writeBlePacket(state.rxChar, buildPresencePacket(PACKET_HELLO, state.clientId));
+      } catch {
+        // Ignore transient errors; disconnect handler will clean up if link dropped
+      } finally {
+        state.heartbeatInFlight = false;
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+  }
+
   function handleDisconnected() {
     const wasManual = state.manualDisconnect;
     state.manualDisconnect = false;
+    stopHeartbeat();
     clearPendingAck();
     if (state.txChar) {
       try {
@@ -365,7 +419,10 @@
 
     if (isConnected()) {
       state.manualDisconnect = true;
+      stopHeartbeat();
       clearPendingAck();
+      // Tell Laptop app explicitly before disconnecting GATT (OS may keep BLE link alive)
+      await sendPresence(PACKET_BYE);
       if (state.txChar) {
         try {
           state.txChar.removeEventListener('characteristicvaluechanged', handleTxNotification);
@@ -417,7 +474,10 @@
       state.rxChar = rxChar;
       state.txChar = txChar;
       state.ackEnabled = ackEnabled;
+      state.clientId = (Math.floor(Math.random() * 0xfffe) + 1) & 0xffff;
       state.chunkTierIndex = 0; // Start at fastest MTU tier on fresh connection
+      await sendPresence(PACKET_HELLO);
+      startHeartbeat();
       updateStats();
       showToast(`Đã kết nối tới ${device.name || 'Laptop'}!`);
     } catch (err) {

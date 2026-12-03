@@ -11,6 +11,7 @@ const {
   PACKET_TYPE,
   MAX_MESSAGE_BYTES,
   encodeTextToFrames,
+  encodePresencePacket,
   BleFrameAssembler,
 } = require('../shared/protocol');
 const { createReceiverApp, ensureBleExecutable } = require('../receiver/server');
@@ -316,6 +317,27 @@ async function runTests() {
         { Origin: 'https://evil.example.com' }
       );
       assert.strictEqual(csrfAttempt.status, 403);
+    });
+
+    await test('API: Presence HELLO -> 1, BYE -> 0, and Heartbeat timeout -> 0', async () => {
+      const helloPkt = encodePresencePacket(PACKET_TYPE.HELLO, 4321);
+      app.handleIncomingBlePacket(helloPkt);
+      let st = await httpRequest(port, 'GET', '/api/status');
+      assert.strictEqual(st.json.connectedClients, 1);
+
+      const byePkt = encodePresencePacket(PACKET_TYPE.BYE, 4321);
+      app.handleIncomingBlePacket(byePkt);
+      st = await httpRequest(port, 'GET', '/api/status');
+      assert.strictEqual(st.json.connectedClients, 0);
+
+      // Simulate abrupt app close (no BYE) -> expires after timeout
+      app.handleIncomingBlePacket(encodePresencePacket(PACKET_TYPE.HELLO, 9999));
+      st = await httpRequest(port, 'GET', '/api/status');
+      assert.strictEqual(st.json.connectedClients, 1);
+
+      app.pruneExpiredClients(Date.now() + 15000);
+      st = await httpRequest(port, 'GET', '/api/status');
+      assert.strictEqual(st.json.connectedClients, 0);
     });
 
     await test('API: Settings (autoCopy + soundEnabled) & history delete lifecycle', async () => {
