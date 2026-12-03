@@ -11,9 +11,15 @@ echo.
 where node >nul 2>nul
 if errorlevel 1 (
     echo [LOI] Khong tim thay Node.js tren may tinh.
+    echo Hay cai dat Node.js (v18 tro len) tai https://nodejs.org
     pause
     exit /b 1
 )
 
 node receiver\server.js --open
-pause
+if errorlevel 1 (
+    echo.
+    echo [LOI] Server dung dot ngot. Nhan phim bat ky de dong...
+    pause
+    exit /b 1
+)

@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SendTextOffline — Laptop BLE Receiver</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -73,7 +74,7 @@
     <!-- Live Transfer Progress Bar -->
     <section id="progressBanner" class="progress-banner hidden" aria-live="polite">
       <div class="progress-header">
-        <span class="progress-label">Đang nhận gói tin từ iPhone qua Bluetooth...</span>
+        <span class="progress-label">Đang nhận gói tin từ điện thoại qua Bluetooth...</span>
         <span id="progressMeta" class="progress-meta">0%</span>
       </div>
       <div class="progress-track">
@@ -89,7 +90,7 @@
           <div class="card-header">
             <div>
               <h2 class="section-title">Thông tin kết nối Bluetooth</h2>
-              <p class="section-desc">Trên iPhone mở <strong>Bluefy</strong> truy cập <code>https://sendtextoffline.pages.dev</code> rồi chọn đúng tên máy này.</p>
+              <p class="section-desc">Mở <code>https://sendtextoffline.pages.dev</code> bằng <strong>Bluefy</strong> (iPhone) hoặc <strong>Chrome</strong> (Android) rồi chọn tên máy này.</p>
             </div>
             <button id="testSimulateBtn" class="btn btn-ghost" type="button" title="Thử nghiệm toàn bộ luồng ghép gói BLE + CRC32 + Auto-Copy">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -104,7 +105,7 @@
               <strong id="deviceNameValue" class="meta-value">Đang tải...</strong>
             </div>
             <div class="meta-item">
-              <span class="meta-label">Thiết bị iPhone đang nối</span>
+              <span class="meta-label">Điện thoại đang nối</span>
               <strong id="connectedClientsValue" class="meta-value">0 thiết bị</strong>
             </div>
             <div class="meta-item">
@@ -145,7 +146,7 @@
             </div>
             <h3 class="empty-title">Chưa có văn bản nào được gửi tới</h3>
             <p class="empty-desc">
-              Bật Bluetooth trên laptop, mở <code>https://sendtextoffline.pages.dev</code> trong <strong>Bluefy</strong> trên iPhone, bấm Kết nối và gửi văn bản. Nội dung sẽ hiện ngay tại đây và tự động copy vào Clipboard.
+              Bật Bluetooth trên laptop (không cần ghép đôi trước), mở <code>https://sendtextoffline.pages.dev</code> bằng <strong>Bluefy</strong> (iPhone) hoặc <strong>Chrome</strong> (Android), bấm Kết nối và gửi văn bản. Nội dung sẽ hiện ngay tại đây và tự động copy vào Clipboard.
             </p>
           </div>
 

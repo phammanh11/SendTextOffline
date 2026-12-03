@@ -301,7 +301,7 @@ namespace SendTextOffline
 
                 EmitStatus(
                     "ADVERTISING",
-                    "Đang phát Bluetooth BLE (" + _deviceName + "). Sẵn sàng nhận text từ iPhone.",
+                    "Đang phát Bluetooth BLE (" + _deviceName + "). Sẵn sàng nhận text từ điện thoại.",
                     0
                 );
             }
@@ -410,7 +410,7 @@ namespace SendTextOffline
                     clients = CountActiveClientsLocked();
                 }
                 _lastReportedClients = clients;
-                EmitStatus("ADVERTISING", "Đang phát Bluetooth BLE (" + _deviceName + "). Sẵn sàng nhận text từ iPhone.", clients);
+                EmitStatus("ADVERTISING", "Đang phát Bluetooth BLE (" + _deviceName + "). Sẵn sàng nhận text từ điện thoại.", clients);
             }
             else if (status == GattServiceProviderAdvertisementStatus.Aborted ||
                      (status == GattServiceProviderAdvertisementStatus.Stopped && args.Error != BluetoothError.Success))
@@ -451,14 +451,15 @@ namespace SendTextOffline
         private static async Task SendNotifyBase64Async(string base64)
         {
             GattLocalCharacteristic tx;
+            int activeCount;
             lock (ServiceLock)
             {
                 tx = _txChar;
+                activeCount = CountActiveClientsLocked();
             }
-            if (tx == null) return;
+            if (tx == null || activeCount == 0) return;
             try
             {
-                if (tx.SubscribedClients == null || tx.SubscribedClients.Count == 0) return;
                 byte[] bytes = Convert.FromBase64String(base64);
                 using (var writer = new DataWriter())
                 {

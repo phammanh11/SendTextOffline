@@ -1,8 +1,16 @@
 {
   "name": "SendTextOffline BLE Sender",
   "short_name": "SendText BLE",
+  "description": "Gửi văn bản UTF-8 từ điện thoại sang Laptop Windows không cần Internet qua Bluetooth Low Energy",
   "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0B1120",
-  "theme_color": "#2563EB"
+  "theme_color": "#2563EB",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
 }

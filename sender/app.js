@@ -222,6 +222,8 @@
     els.textInput.disabled = state.isSending;
     els.pasteBtn.disabled = state.isSending;
     els.clearBtn.disabled = state.isSending || els.textInput.value.length === 0;
+    els.scanAllToggle.disabled = state.isConnecting || state.isSending;
+    els.nameFilterInput.disabled = state.isConnecting || state.isSending || els.scanAllToggle.checked;
 
     if (state.isSending) {
       els.cancelSendBtn.classList.remove('hidden');
@@ -652,7 +654,7 @@
   });
 
   els.scanAllToggle.addEventListener('change', () => {
-    els.nameFilterInput.disabled = els.scanAllToggle.checked;
+    updateUiState();
   });
 
   els.autoClearToggle.addEventListener('change', () => {

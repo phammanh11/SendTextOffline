@@ -152,7 +152,7 @@
     if (bleStatus === 'ADVERTISING') {
       els.bleBadge.classList.add('status-advertising');
       els.bleBadgeText.textContent = clientCount > 0
-        ? `iPhone đã kết nối (${clientCount})`
+        ? `Điện thoại đã kết nối (${clientCount})`
         : 'BLE Sẵn sàng nhận';
       els.alertBanner.classList.add('hidden');
     } else if (bleStatus === 'BLUETOOTH_OFF') {

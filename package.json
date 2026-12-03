@@ -1,0 +1,33 @@
+{
+  "name": "send-text-offline",
+  "version": "2.0.0",
+  "description": "Send UTF-8 text from iPhone (Bluefy) or Android (Chrome) to an offline Windows 10/11 laptop over Bluetooth Low Energy (BLE) with zero external dependencies.",
+  "private": true,
+  "license": "MIT",
+  "main": "receiver/server.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node receiver/server.js --open",
+    "start:headless": "node receiver/server.js",
+    "test": "node tests/qa-test-suite.js"
+  },
+  "keywords": [
+    "bluetooth",
+    "ble",
+    "web-bluetooth",
+    "offline",
+    "windows",
+    "winrt",
+    "ios",
+    "android",
+    "clipboard"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/phammanh11/SendTextOffline.git"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
