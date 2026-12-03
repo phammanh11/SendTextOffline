@@ -133,6 +133,7 @@
     connectBtn: document.getElementById('connectBtn'),
     connectBtnText: document.getElementById('connectBtnText'),
     nameFilterInput: document.getElementById('nameFilterInput'),
+    scanAllToggle: document.getElementById('scanAllToggle'),
     autoClearToggle: document.getElementById('autoClearToggle'),
     pasteBtn: document.getElementById('pasteBtn'),
     clearBtn: document.getElementById('clearBtn'),
@@ -446,9 +447,10 @@
 
     try {
       const namePrefix = (els.nameFilterInput.value || '').trim();
-      const requestOpts = namePrefix.length > 0
-        ? { filters: [{ namePrefix }], optionalServices: [SERVICE_UUID] }
-        : { acceptAllDevices: true, optionalServices: [SERVICE_UUID] };
+      const useScanAll = els.scanAllToggle.checked || namePrefix.length === 0;
+      const requestOpts = useScanAll
+        ? { acceptAllDevices: true, optionalServices: [SERVICE_UUID] }
+        : { filters: [{ namePrefix }], optionalServices: [SERVICE_UUID] };
 
       const device = await navigator.bluetooth.requestDevice(requestOpts);
       device.removeEventListener('gattserverdisconnected', handleDisconnected);
@@ -647,6 +649,10 @@
     try {
       localStorage.setItem(NAME_FILTER_STORAGE_KEY, els.nameFilterInput.value.trim());
     } catch {}
+  });
+
+  els.scanAllToggle.addEventListener('change', () => {
+    els.nameFilterInput.disabled = els.scanAllToggle.checked;
   });
 
   els.autoClearToggle.addEventListener('change', () => {
